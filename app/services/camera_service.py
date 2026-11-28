@@ -3,12 +3,20 @@
 Kamera dibuka sekali dan dipakai ulang (membuka/menutup VideoCapture tiap
 frame lambat dan sering gagal di Windows). Akses dilindungi lock karena
 analysis worker dan route admin bisa mengambil frame bersamaan.
+
+Ketahanan terhadap stream MJPEG yang tersendat (IP Webcam via WiFi):
+satu kali ambil frame dibatasi tenggat (CAPTURE_DEADLINE_S, default 6 dtk)
+supaya tidak memakan jatah ANALYSIS_TIMEOUT_S; gangguan sesaat TIDAK
+langsung menutup stream (tutup hanya setelah CAPTURE_GAGAL_MAKS kali
+gagal beruntun); dan bila tidak ada frame segar, dipakai frame terakhir
+yang masih muda (<= 30 dtk) supaya deposit tetap punya foto.
 """
 from __future__ import annotations
 
 import logging
 import random
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +40,17 @@ class CameraService:
         self._kelas_paksa = None       # dipakai skenario mock
         self._folder_mock = Path(cfg.FRAME_MOCK_DIR)
         self._sumber = "mock" if self.mock else ("url" if self.url else "device")
+        # Frame bagus terakhir + umurnya: dipakai bila stream tersendat
+        # sesaat, supaya deposit tetap punya foto dan analisis bisa jalan.
+        self._frame_terakhir = None
+        self._frame_terakhir_waktu = 0.0
+        self._pakai_cache = False      # ambil() terakhir memakai frame cache
+        self._gagal_beruntun = 0
+        # Batas waktu satu kali ambil frame; harus lebih kecil dari
+        # ANALYSIS_TIMEOUT_S supaya SVM + OCR masih kebagian waktu.
+        self._deadline_s = float(getattr(cfg, "CAPTURE_DEADLINE_S", 6.0) or 6.0)
+        # Berapa kali gagal total beruntun sebelum stream ditutup/dibuka ulang.
+        self._gagal_maks = int(getattr(cfg, "CAPTURE_GAGAL_MAKS", 3) or 3)
 
     def sumber(self) -> str:
         """mock | url | device — dipakai UI/admin untuk menampilkan sumber kamera."""
@@ -129,12 +148,15 @@ class CameraService:
         return cap
 
     @staticmethod
-    def _siapkan(cap, mjpg: bool, lebar, tinggi):
+    def _siapkan(cap, mjpg: bool, lebar, tinggi, pemanasan=8, batas=None):
         """Terapkan format lalu baca frame. Kembalikan (ok, lebar, tinggi).
 
         Sebagian webcam menolak MJPG/720p dan malah berhenti mengirim frame
         (get() jadi -1, read() gagal). Karena itu hasilnya divalidasi dengan
         membaca frame sungguhan, bukan hanya percaya nilai properti.
+        `batas` (monotonic) membatasi pemanasan: pada stream jaringan yang
+        macet, satu read() bisa blokir lama, jadi pemanasan tidak boleh
+        menghabiskan jatah waktu analisis sendirian.
         """
         import cv2
 
@@ -145,13 +167,18 @@ class CameraService:
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, tinggi)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         # Pemanasan: beri waktu auto-exposure/white balance/fokus mengunci.
-        for _ in range(8):
-            ok, frame = cap.read()
+        for _ in range(pemanasan):
+            if batas is not None and time.monotonic() >= batas:
+                return False, 0, 0
+            try:
+                ok, frame = cap.read()
+            except Exception:
+                ok, frame = False, None
             if ok and frame is not None and frame.size:
                 return True, frame.shape[1], frame.shape[0]
         return False, 0, 0
 
-    def _buka_url(self):
+    def _buka_url(self, batas=None):
         """Buka kamera HP lewat URL stream (IP Webcam / DroidCam WiFi)."""
         minta = (self.cfg.CAMERA_LEBAR, self.cfg.CAMERA_TINGGI)
         cap = self._buka_stream(self.url)
@@ -165,7 +192,10 @@ class CameraService:
 
         # Coba resolusi dari .env; stream boleh mengabaikannya dan memberi
         # ukuran lain — yang penting frame benar-benar bisa dibaca.
-        ok, lebar, tinggi = self._siapkan(cap, False, *minta)
+        # Pemanasan stream jaringan cukup 3 frame: 8 frame pada stream yang
+        # macet bisa menghabiskan belasan detik sebelum analisis dimulai.
+        ok, lebar, tinggi = self._siapkan(cap, False, *minta, pemanasan=3,
+                                          batas=batas)
         if not ok:
             cap.release()
             raise CameraError(
@@ -182,9 +212,9 @@ class CameraService:
             log.warning("Stream hanya memberi %sx%s, diminta %sx%s",
                         lebar, tinggi, *minta)
 
-    def _buka(self):
+    def _buka(self, batas=None):
         if self.url:
-            self._buka_url()
+            self._buka_url(batas)
             return
 
         index, nama = self._index_kamera()
@@ -193,12 +223,15 @@ class CameraService:
         percobaan = [(True, *minta), (True, 640, 480), (False, None, None)]
         cap = None
         for mjpg, lebar_minta, tinggi_minta in percobaan:
+            if batas is not None and time.monotonic() >= batas:
+                break
             cap = self._buka_perangkat(index)
             if not cap.isOpened():
                 cap.release()
                 cap = None
                 continue
-            ok, lebar, tinggi = self._siapkan(cap, mjpg, lebar_minta, tinggi_minta)
+            ok, lebar, tinggi = self._siapkan(cap, mjpg, lebar_minta,
+                                              tinggi_minta, batas=batas)
             if ok:
                 break
             cap.release()
@@ -222,26 +255,75 @@ class CameraService:
     def _frame_real(self) -> Image.Image:
         import cv2
 
+        # Satu tenggat untuk seluruh percobaan ambil frame (buka + baca):
+        # analisis hanya punya ANALYSIS_TIMEOUT_S untuk capture + SVM + OCR,
+        # jadi capture tidak boleh menggantung. read() pada stream MJPEG yang
+        # macet bisa blokir sampai 5 dtk per panggilan (backend FFMPEG kadang
+        # mengabaikan READ_TIMEOUT untuk MJPEG-over-HTTP), karena itu loop
+        # di bawah berhenti begitu tenggat tercapai, bukan setelah sejumlah
+        # percobaan tetap. Satu read() yang sedang blokir tidak bisa
+        # dipotong dari thread ini — perbaikan penuhnya thread pembaca
+        # khusus — tapi tenggat ini menjaga totalnya tetap terbatas.
+        batas = time.monotonic() + self._deadline_s
         if self._cap is None:
-            self._buka()
+            self._buka(batas)
         # Buang beberapa frame lama supaya yang dipakai adalah gambar terkini.
         for _ in range(3):
-            self._cap.grab()
+            if time.monotonic() >= batas:
+                break
+            try:
+                self._cap.grab()
+            except Exception:
+                break
         # Ambil beberapa frame, pakai yang paling tajam (variance of Laplacian)
         # supaya blur gerak/autofokus tidak langsung merusak OCR.
         terbaik, skor_terbaik = None, -1.0
-        for _ in range(5):
-            ok, frame = self._cap.read()
-            if not ok or frame is None:
+        dibaca = 0
+        while dibaca < 5 and time.monotonic() < batas:
+            try:
+                ok, frame = self._cap.read()
+            except Exception:
+                ok, frame = False, None
+            dibaca += 1
+            if not ok or frame is None or not getattr(frame, "size", 0):
                 continue
             abu = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             skor = cv2.Laplacian(abu, cv2.CV_64F).var()
             if skor > skor_terbaik:
                 terbaik, skor_terbaik = frame, skor
-        if terbaik is None:
+        if terbaik is not None:
+            img = Image.fromarray(cv2.cvtColor(terbaik, cv2.COLOR_BGR2RGB))
+            self._frame_terakhir = img
+            self._frame_terakhir_waktu = time.monotonic()
+            self._pakai_cache = False
+            self._gagal_beruntun = 0
+            return img
+        # Tidak ada frame segar sebelum tenggat. Stream MJPEG yang tersendat
+        # sesaat (boundary rusak, WiFi goyang, app HP dijeda sebentar) TIDAK
+        # langsung dianggap mati: pakai frame terakhir yang masih muda
+        # supaya deposit tetap punya foto dan analisis bisa jalan.
+        self._gagal_beruntun += 1
+        umur = time.monotonic() - self._frame_terakhir_waktu
+        if self._frame_terakhir is not None and umur <= 30:
+            log.warning("Frame segar tidak terbaca (gagal beruntun %s); "
+                        "memakai frame terakhir %.0f dtk lalu",
+                        self._gagal_beruntun, umur)
+            self._pakai_cache = True
+            if self._gagal_beruntun >= self._gagal_maks:
+                log.warning("Stream gagal %s kali beruntun; menutup untuk "
+                            "dibuka ulang pada percobaan berikut",
+                            self._gagal_beruntun)
+                self.tutup()
+            return self._frame_terakhir
+        # Benar-benar tidak ada gambar: tutup stream hanya setelah gagal
+        # beruntun, supaya satu gangguan sesaat tidak memaksa buka-ulang
+        # (buka + pemanasan) yang lebih lambat dari batas analisis.
+        if self._gagal_beruntun >= self._gagal_maks:
+            log.warning("Stream gagal %s kali beruntun; menutup untuk "
+                        "dibuka ulang pada percobaan berikut",
+                        self._gagal_beruntun)
             self.tutup()
-            raise CameraError("Gagal membaca frame dari kamera (kabel/port?).")
-        return Image.fromarray(cv2.cvtColor(terbaik, cv2.COLOR_BGR2RGB))
+        raise CameraError("Gagal membaca frame dari kamera (kabel/port?).")
 
     # ---------- API ----------
     def ambil(self) -> Image.Image:
@@ -269,7 +351,9 @@ class CameraService:
                     nama = f"index {getattr(self, '_index_aktif', self.cfg.CAMERA_INDEX)}"
             return {"ok": True, "mode": "mock" if self.mock else "real",
                     "sumber": self._sumber, "perangkat": nama,
-                    "ukuran": f"{img.width}x{img.height}"}
+                    "ukuran": f"{img.width}x{img.height}",
+                    "frame": "cache" if getattr(self, "_pakai_cache", False)
+                             else "segar"}
         except Exception as exc:
             return {"ok": False, "mode": "mock" if self.mock else "real",
                     "sumber": self._sumber, "error": str(exc)}

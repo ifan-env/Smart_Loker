@@ -84,6 +84,10 @@ class LockerService:
         self._pengambilan_sampai = 0.0
         self._tombol_terakhir = 0.0
         self._pengambilan_terbuka = False
+        # True kalau pintu dibuka saat loker kosong: siklus titip baru,
+        # boleh dianalisis sekali. Pintu dibuka saat masih ada paket
+        # (mis. unlock karena reject) bukan siklus baru.
+        self._siklus_dari_kosong = True
         self._sinkron_baseline = False
         self._cal_terakhir = 0.0
         self._cache_ringkasan = None
@@ -122,12 +126,16 @@ class LockerService:
         self.state = baris.state or IDLE_OPEN
         self.sejak = baris.since or sekarang()
         self.reject_count = baris.reject_count or 0
-        self._boleh_analisis = True   # restart: cek sensor lalu lanjutkan sekali
         self.auto_unlock_count = baris.auto_unlock_count or 0
         self.baseline_cm = baris.baseline_cm
         self.catatan = baris.catatan
         self.deposit_id = baris.active_deposit_id
         self.analysis_token = baris.analysis_token
+        # Restart tidak boleh mengulang paket yang sudah selesai dianalisis.
+        # Deposit tanpa hasil = analisis terputus, boleh dicoba sekali lagi.
+        dep = db.session.get(Deposit, self.deposit_id) if self.deposit_id else None
+        self._boleh_analisis = not (dep is not None and dep.result is not None)
+        self._siklus_dari_kosong = self.state in (IDLE_OPEN, DIAMBIL)
         # Sesi yang terputus saat aplikasi mati tidak boleh dianggap berjalan.
         if self.state in (MENUNGGU_TENANG, ANALISIS):
             log.warning("State %s terputus saat restart, kembali ke PAKET_MASUK", self.state)
@@ -193,6 +201,13 @@ class LockerService:
                     self._lampu(False)      # pintu ditutup tanpa paket
             else:
                 self._pintu_terbuka_sejak = _kini_monoton()
+                # Pintu dibuka dari STANDBY/DIAMBIL dan sensor kosong =
+                # awal siklus titip baru. Saat siklus paket masih aktif
+                # (mis. unlock karena reject), pintu dibuka untuk paket
+                # yang sama, bukan siklus baru.
+                self._siklus_dari_kosong = (
+                    self.state in (IDLE_OPEN, DIAMBIL)
+                    and self.serial.snapshot().get("object") == "empty")
                 self._pengambilan_sampai = 0.0
                 if self.state == PENGAMBILAN:
                     self._pengambilan_terbuka = True
@@ -227,6 +242,12 @@ class LockerService:
         # hanya karena pintunya ditutup lagi.
         if self.state != PAKET_MASUK or not self._boleh_analisis:
             return
+        # Snapshot sensor bisa lebih baru dari event yang sudah diproses
+        # (status retained / event masih di antrean). Pintu yang pernah
+        # terbuka harus ditutup lewat event DOOR closed dulu, jangan mulai
+        # timer berdasarkan snapshot yang mungkin basi.
+        if self._pintu_terbuka_sejak:
+            return
         sensor = self.serial.snapshot()
         if (sensor.get("door") != "closed" or sensor.get("lock") != "locked"
                 or sensor.get("object") != "present"):
@@ -239,16 +260,13 @@ class LockerService:
         present = p["state"] == "present"
 
         if present:
-            # Lama loker kosong membedakan paket baru dari flap sensor saat
-            # paket lama ditata. Paket baru setelah kosong cukup lama boleh
-            # dianalisis sekali lagi.
-            lama_kosong = (_kini_monoton() - self._kosong_sejak
-                           if self._kosong_sejak else None)
             self._kosong_sejak = 0.0
             if self.state in (IDLE_OPEN, DIAMBIL):
-                if (lama_kosong is None
-                        or lama_kosong >= self.cfg.JEDA_PAKET_BARU_S):
-                    self._boleh_analisis = True
+                # Satu capture per siklus pintu. Pintu yang dibuka saat
+                # kosong boleh analisis; pintu yang dibuka saat paket lama
+                # masih ada (unlock reject) tidak boleh memicu capture ulang.
+                self._boleh_analisis = (self._boleh_analisis
+                                        or self._siklus_dari_kosong)
                 self.auto_unlock_count = 0
                 self._ubah_state(PAKET_MASUK, catatan="benda terdeteksi")
                 self._lampu(True)
@@ -343,6 +361,7 @@ class LockerService:
     # =================================================================
     def _mulai_analisis(self):
         self._boleh_analisis = False   # siklus ini sudah dipakai, capture sekali
+        self._siklus_dari_kosong = False
         token = uuid.uuid4().hex
         dep = Deposit(captured_at=sekarang(), attempt_no=self.reject_count + 1)
         db.session.add(dep)
@@ -588,6 +607,7 @@ class LockerService:
             self._catat("DIAMBIL", "info", {"parcel_id": parcel.id})
         self._pengambilan_sampai = 0.0
         self._pengambilan_terbuka = False
+        self._siklus_dari_kosong = False   # siklus baru menunggu pintu dibuka
         self._lampu(False)
         self._ubah_state(DIAMBIL, catatan="paket diambil")
 
@@ -760,6 +780,15 @@ class LockerService:
             self._mungkin_mulai_tenang()
 
         if self.state == MENUNGGU_TENANG and self._tenang_sampai and kini >= self._tenang_sampai:
+            sensor = self.serial.snapshot()
+            if (self._pintu_terbuka_sejak
+                    or sensor.get("door") != "closed"
+                    or sensor.get("lock") != "locked"
+                    or sensor.get("object") != "present"):
+                self._tenang_sampai = 0.0
+                self._ubah_state(PAKET_MASUK,
+                                 catatan="pintu belum tertutup, capture ditunda")
+                return
             self._tenang_sampai = 0.0
             self._mulai_analisis()
             return
@@ -916,14 +945,18 @@ class LockerService:
                     self.reject_count = 0
                     self.auto_unlock_count = 0
                     self.analysis_token = None
-                    self._boleh_analisis = True
+                    # Jangan bekali analisis otomatis selama benda masih ada;
+                    # reset untuk berhenti justru bisa memicu capture lagi.
+                    kosong = self.serial.snapshot().get("object") == "empty"
+                    self._boleh_analisis = kosong
+                    self._siklus_dari_kosong = kosong
                     self._pengambilan_sampai = 0.0
                     self._pengambilan_terbuka = False
                     self._lampu(False)
                     self._ubah_state(IDLE_OPEN, catatan="reset manual admin")
                     # Catatan paket bisa tertinggal kalau commit sempat gagal.
                     # Loker terdeteksi kosong = tidak ada yang bisa diambil.
-                    if self.serial.snapshot().get("object") == "empty":
+                    if kosong:
                         self._rapikan_paket_tersimpan("reset admin, loker kosong")
                 elif aksi == "assign":
                     return self._assign(int(kw["deposit_id"]), int(kw["resident_id"]))

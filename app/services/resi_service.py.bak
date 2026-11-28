@@ -1,0 +1,165 @@
+"""Pembacaan resi dari gambar kamera dalam loker.
+
+Urutan: barcode/QR dulu (paling andal), lalu OCR teks. Pipeline OCR memakai
+`vision/ocr_resi.py` apa adanya — file itu sudah diuji terpisah pada dataset
+proyek, jadi tidak ditulis ulang di sini.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+try:
+    import zxingcpp
+except ImportError:  # fallback QR OpenCV; barcode 1D tidak terbaca
+    zxingcpp = None
+
+log = logging.getLogger(__name__)
+
+_VISION = Path(__file__).resolve().parents[2] / "vision"
+if str(_VISION) not in sys.path:
+    sys.path.insert(0, str(_VISION))
+
+_ocr = None
+_ocr_error = None
+
+
+def _muat_ocr():
+    """Impor ocr_resi secara lazy: modul itu memanggil Tesseract saat import."""
+    global _ocr, _ocr_error
+    if _ocr is not None or _ocr_error is not None:
+        return _ocr
+    try:
+        import ocr_resi  # type: ignore
+        _ocr = ocr_resi
+    except Exception as exc:  # Tesseract tidak terpasang / DLL hilang
+        _ocr_error = str(exc)
+        log.warning("OCR tidak tersedia: %s", exc)
+    return _ocr
+
+
+# Label nama pada resi: "Penerima:", "Nama: Budi", "Kepada Yth. Budi"
+_POLA_NAMA = (
+    re.compile(r"(?:PENERIMA|NAMA\s*PENERIMA|KEPADA|NAMA)\s*[:.\-]?\s*([A-Z][A-Z .'\-]{3,40})"),
+)
+
+
+# Teks barcode yang masuk akal sebagai nomor resi, bukan URL/QR biasa.
+_POLA_KODE_RESI = re.compile(r"^[A-Z0-9][A-Z0-9-]{5,}$")
+_PREFIX_KURIR = ("SPX", "JD", "JY", "JNE", "JX", "LP", "MP", "CGK")
+
+
+def _teks_barcode(img: Image.Image) -> list[str]:
+    """Semua teks QR/barcode 1D. zxing-cpp dulu, OpenCV sebagai cadangan."""
+    arr = np.asarray(img.convert("RGB"))
+    teks = []
+
+    if zxingcpp is not None:
+        gambar_uji = [arr]
+        try:
+            gambar_uji.append(cv2.resize(arr, None, fx=2, fy=2,
+                                         interpolation=cv2.INTER_CUBIC))
+        except cv2.error:
+            pass
+        for gambar in gambar_uji:
+            try:
+                for hasil in zxingcpp.read_barcodes(gambar):
+                    # Buang spasi/control char dan prefix GS1 (mis. ]C1).
+                    nilai = re.sub(r"[\x00-\x1f\x7f\s]+", "", hasil.text or "")
+                    nilai = re.sub(r"^\]\w{2}", "", nilai).upper()
+                    if nilai:
+                        teks.append(nilai)
+            except Exception:
+                log.exception("zxing-cpp gagal membaca barcode")
+                break
+            # Barcode 1D kecil kadang baru terbaca setelah diperbesar.
+            if any(_POLA_KODE_RESI.match(t) for t in teks):
+                break
+
+    if not teks:
+        # Cadangan lama: hanya QR, kalau zxing-cpp belum terpasang.
+        bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+        detektor = cv2.QRCodeDetector()
+        for sumber in (bgr, cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)):
+            try:
+                nilai, _, _ = detektor.detectAndDecode(sumber)
+            except cv2.error:
+                continue
+            if nilai and nilai.strip():
+                teks.append(nilai.strip())
+                break
+
+    return teks
+
+
+def baca_barcode(img: Image.Image) -> str | None:
+    """Baca QR/Code128 dan pilih yang paling menyerupai nomor resi."""
+    kandidat = [t for t in _teks_barcode(img) if _POLA_KODE_RESI.match(t)]
+    if not kandidat:
+        return None
+    # Nomor resi kurir (JY/JD/SPX/...) menang atas kode internal label.
+    kandidat.sort(key=lambda t: (t.startswith(_PREFIX_KURIR), len(t)),
+                  reverse=True)
+    return kandidat[0]
+
+
+def ambil_nama(teks: str) -> str | None:
+    """Ambil nama penerima dari teks resi, kalau ada."""
+    if not teks:
+        return None
+    for pola in _POLA_NAMA:
+        for m in pola.finditer(teks.upper()):
+            kandidat = re.sub(r"\s+", " ", m.group(1)).strip(" .-")
+            if len(kandidat) >= 3:
+                return kandidat.title()
+    return None
+
+
+def baca(gambar) -> dict:
+    """Baca resi dari satu frame.
+
+    -> {"resi", "nama", "sumber", "teks", "kandidat", "catatan"}
+    sumber: "barcode" | "ocr" | None
+    """
+    if not isinstance(gambar, Image.Image):
+        gambar = Image.open(gambar)
+
+    hasil = {
+        "resi": None,
+        "nama": None,
+        "sumber": None,
+        "teks": "",
+        "kandidat": [],
+        "catatan": None,
+    }
+
+    kode = baca_barcode(gambar)
+    if kode:
+        hasil.update(resi=kode, sumber="barcode")
+
+    ocr = _muat_ocr()
+    if ocr is None:
+        hasil["catatan"] = f"OCR tidak tersedia: {_ocr_error}"
+        return hasil
+
+    try:
+        teks, kandidat = ocr.baca_resi(gambar)
+    except Exception as exc:  # Tesseract error, gambar rusak, dll.
+        hasil["catatan"] = f"OCR gagal: {exc}"
+        return hasil
+
+    hasil["teks"] = (teks or "")[:4000]
+    hasil["kandidat"] = list(kandidat or [])
+    hasil["nama"] = ambil_nama(teks or "")
+    if not hasil["resi"]:
+        if kandidat:
+            # Kalau ada barcode tapi tidak terbaca, OCR jadi sumber utama.
+            hasil["resi"] = kandidat[0]
+            hasil["sumber"] = "ocr"
+    return hasil

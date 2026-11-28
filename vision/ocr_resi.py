@@ -46,7 +46,8 @@ POLA_HP = re.compile(r"^[A-Z]{0,4}(?:62)?0?8\d{7,}$")
 # Tanggal (31-10-2026 -> 31102026) bukan nomor resi.
 POLA_TANGGAL = re.compile(r"^(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(?:19|20)\d{2}$")
 # Awalan nomor resi kurir yang umum — dipakai untuk memilih kandidat terbaik.
-PREFIX_KURIR = ("SPX", "JD", "JNE", "CGK", "JX", "LP", "MP")
+# "JY" = J&T Express (seperti "JD"); ditambahkan 28 Nov 2026.
+PREFIX_KURIR = ("SPX", "JD", "JY", "JNE", "CGK", "JX", "LP", "MP")
 # Ambil token yang menempel pada label resi.
 POLA_KONTEKS = re.compile(
     r"(?:NO\.?\s*RESI|NOMOR\s*RESI|NO\.?\s*AWB|AWB|RESI)\s*[:.\-]?\s*"
@@ -205,17 +206,22 @@ def baca_resi(gambar, lang="eng"):
         percobaan.append((teks_11, kandidat_resi(teks_11)))
 
     semua = [(kandidat, t) for t, daftar in percobaan for kandidat in daftar]
-    if semua:
+    ada_prefix = any(n.startswith(PREFIX_KURIR) for n, _ in
+                     [k for _, daftar in percobaan for k in daftar])
+    if semua and ada_prefix:
         kandidat_terbaik, teks_terbaik = max(semua, key=lambda kt: _skor(kt[0]))
         return teks_terbaik, cari_nomor_resi(teks_terbaik)
 
     # Percobaan terakhir: foto miring/terbalik.
-    # Utamakan deteksi orientasi (OSD); kalau OSD gagal tapi teksnya banyak,
-    # coba ketiga arah putaran.
+    # Dijalankan juga bila kandidat yang ada tidak berawalan kurir —
+    # kandidat sampah (mis. OCR salah baca "SNSH15995467" pada deposit
+    # #67) tidak boleh menghalangi percobaan putaran. (28 Nov 2026)
+    # Utamakan deteksi orientasi (OSD); kalau OSD gagal tapi teksnya banyak
+    # atau sudah ada kandidat, coba ketiga arah putaran.
     sudut = deteksi_sudut(besar)
     if sudut in (90, 180, 270):
         daftar_sudut = [sudut]
-    elif len(teks) > 500:
+    elif len(teks) > 500 or semua:
         daftar_sudut = [90, 180, 270]
     else:
         daftar_sudut = []
@@ -223,9 +229,12 @@ def baca_resi(gambar, lang="eng"):
     for derajat in daftar_sudut:
         putar = besar.rotate(-derajat, expand=True)  # OSD memakai arah putar
         teks_putar = baca_teks(putar, lang=lang, psm=6)
-        nomor = cari_nomor_resi(teks_putar)
-        if nomor:
-            return teks_putar, nomor
+        percobaan.append((teks_putar, kandidat_resi(teks_putar)))
+
+    semua = [(kandidat, t) for t, daftar in percobaan for kandidat in daftar]
+    if semua:
+        kandidat_terbaik, teks_terbaik = max(semua, key=lambda kt: _skor(kt[0]))
+        return teks_terbaik, cari_nomor_resi(teks_terbaik)
 
     return teks, []
 

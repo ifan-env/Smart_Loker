@@ -515,7 +515,7 @@ async function kirim(url, isi, tombol, sukses) {
     if (!j.ok) toast(j.error || 'Perintah gagal', 'err');
     else if (sukses) {
       const detail = j.data && j.data.ukuran
-        ? ` (${j.data.perangkat ? j.data.perangkat + ' · ' : ''}${j.data.ukuran})`
+        ? ` (${j.data.perangkat ? j.data.perangkat + ' · ' : ''}${j.data.ukuran}${j.data.frame ? ' · ' + j.data.frame : ''})`
         : '';
       toast(sukses + detail, 'ok');
     }

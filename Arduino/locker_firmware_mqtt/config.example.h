@@ -9,8 +9,8 @@
 // ---------- Broker MQTT ----------
 // Broker online lewat Cloudflare: hanya port WebSocket yang terbuka, jadi
 // firmware memakai MQTT-over-WebSocket (ws://host:8080/mqtt).
-// Kalau broker punya TCP/TLS langsung (1883/8883), pakai pola URI lain dan
-// sesuaikan skema di jagaMqtt().
+// Kosongkan MQTT_WS_PATH untuk broker TCP langsung (mis. Mosquitto lokal
+// port 1883). Untuk TLS 8883, ubah skema di jagaMqtt() menjadi mqtts.
 #define MQTT_HOST "mqtt.walker880.my.id"
 #define MQTT_PORT 8080
 #define MQTT_WS_PATH "/mqtt"

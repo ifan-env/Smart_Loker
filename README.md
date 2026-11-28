@@ -223,7 +223,7 @@ app/
   services/
     features.py    ekstraksi fitur — SALINAN PERSIS dari vision/svm_epoch.py
     svm_service.py memuat model sekali, klasifikasi()
-    resi_service.py barcode (OpenCV) + OCR (vision/ocr_resi.py)
+    resi_service.py barcode/QR (zxing-cpp) + OCR (vision/ocr_resi.py)
     matcher.py     normalisasi resi, fuzzy nama
     serial_service.py thread serial + parser + simulator (cadangan)
     mqtt_service.py  transport MQTT (JSON) + simulator in-process

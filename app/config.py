@@ -183,13 +183,15 @@ class Config:
     CAMERA_LEBAR = _angka("CAMERA_LEBAR", 1280, int)
     CAMERA_TINGGI = _angka("CAMERA_TINGGI", 720, int)
     FRAME_MOCK_DIR = BASE_DIR / "tests" / "frames"
+    # Batas waktu satu kali ambil frame (detik); harus di bawah
+    # ANALYSIS_TIMEOUT_S supaya SVM + OCR masih kebagian waktu.
+    CAPTURE_DEADLINE_S = _angka("CAPTURE_DEADLINE_S", 6.0)
+    # Gagal beruntun sebelum stream ditutup lalu dibuka ulang.
+    CAPTURE_GAGAL_MAKS = _angka("CAPTURE_GAGAL_MAKS", 3, int)
 
     # ---------- state machine ----------
     # Jeda sebelum foto diambil: paket diam + tangan keluar dari pandangan kamera.
     TENANG_MS = _angka("TENANG_MS", 4000, int)
-    # Loker harus kosong selama ini sebelum benda berikutnya dianggap paket
-    # baru. Mencegah flap sensor memicu capture ulang paket yang sama.
-    JEDA_PAKET_BARU_S = _angka("JEDA_PAKET_BARU_S", 5, int)
     BATAS_TOLAK = _angka("BATAS_TOLAK", 3, int)
     ANALYSIS_TIMEOUT_S = _angka("ANALYSIS_TIMEOUT_S", 12, int)
     PINTU_TERBUKA_MAKS_S = _angka("PINTU_TERBUKA_MAKS_S", 120, int)

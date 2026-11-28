@@ -47,6 +47,47 @@ def test_pintu_terbuka_lagi_membatalkan_timer(locker):
     assert locker._tenang_sampai == 0.0
 
 
+def test_tick_tidak_mulai_tenang_saat_pintu_masih_terbuka(locker):
+    """Snapshot basi (door=closed) tidak boleh memulai capture saat pintu terbuka."""
+    locker.state = L.PAKET_MASUK
+    locker._boleh_analisis = True
+    locker._pintu_terbuka_sejak = L._kini_monoton()
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+
+    locker._tick()
+
+    assert locker.state == L.PAKET_MASUK
+    assert locker._tenang_sampai == 0.0
+
+
+def test_capture_dibatalkan_saat_pintu_kembali_terbuka(locker, monkeypatch):
+    dipanggil = []
+    monkeypatch.setattr(locker, "_mulai_analisis", lambda: dipanggil.append(1))
+    locker.state = L.MENUNGGU_TENANG
+    locker._tenang_sampai = L._kini_monoton() - 1
+    locker._pintu_terbuka_sejak = L._kini_monoton()
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+
+    locker._tick()
+
+    assert not dipanggil
+    assert locker.state == L.PAKET_MASUK
+    assert locker._tenang_sampai == 0.0
+
+
+def test_timer_habis_capture_saat_pintu_sudah_tertutup(locker, monkeypatch):
+    dipanggil = []
+    monkeypatch.setattr(locker, "_mulai_analisis", lambda: dipanggil.append(1))
+    locker.state = L.MENUNGGU_TENANG
+    locker._tenang_sampai = L._kini_monoton() - 1
+    locker._pintu_terbuka_sejak = 0.0
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+
+    locker._tick()
+
+    assert dipanggil == [1]
+
+
 def test_tiga_penolakan_berakhir_di_tunggu_admin(locker, app):
     with app.app_context():
         dep = Deposit(captured_at=sekarang(), attempt_no=1)
@@ -87,10 +128,10 @@ def test_flap_objek_tidak_mereset_hitungan_penolakan(locker, app):
 
 
 def test_tutup_pintu_setelah_ditolak_tidak_capture_ulang(locker, app):
-    """Setelah reject, tutup pintu tidak memicu capture ulang paket yang sama.
+    """Setelah reject, flap sensor/pintu tidak memicu capture ulang.
 
-    Paket baru (loker kosong lebih lama dari JEDA_PAKET_BARU_S) tetap
-    dianalisis sekali, tanpa perlu event pintu baru.
+    Paket baru harus lewat tombol "Titip Paket" atau reset admin, bukan
+    dari sensor object yang sempat kosong lalu present lagi.
     """
     with app.app_context():
         dep = Deposit(captured_at=sekarang(), attempt_no=1)
@@ -102,21 +143,91 @@ def test_tutup_pintu_setelah_ditolak_tidak_capture_ulang(locker, app):
     locker._mulai_analisis()          # paket ini terpakai
     locker._tolak(db.session.get(Deposit, dep_id), "uji")
 
-    # Flap cepat empty -> present: masih paket yang sama, jangan analisis.
+    # Flap empty -> present, walau lama: masih paket yang sama.
     locker._tangani("OBJECT", {"state": "empty"})
+    locker._kosong_sejak -= 60
     locker._tangani("OBJECT", {"state": "present"})
     atur_sensor(locker, door="closed", lock="locked", object="present")
     locker._tangani("DOOR", {"state": "closed"})
     locker._tangani("LOCK", {"state": "locked"})
+    locker._tick()
     assert locker.state == L.PAKET_MASUK, "tidak boleh analisis ulang otomatis"
     assert locker._tenang_sampai == 0.0
 
-    # Paket baru: loker kosong lebih lama dari JEDA_PAKET_BARU_S.
+    # Siklus baru: paket dibuang, tombol Titip Paket ditekan.
     locker._tangani("OBJECT", {"state": "empty"})
-    locker._kosong_sejak -= locker.cfg.JEDA_PAKET_BARU_S + 1
+    atur_sensor(locker, door="closed", lock="locked", object="empty")
+    locker._tombol_terakhir = 0.0
+    locker._tangani("BUTTON", {"state": "press"})
+    assert locker._boleh_analisis is True
     locker._tangani("OBJECT", {"state": "present"})
-    locker._tick()                    # pintu sudah tertutup, tanpa event baru
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+    locker._tangani("DOOR", {"state": "closed"})
+    locker._tangani("LOCK", {"state": "locked"})
     assert locker.state == L.MENUNGGU_TENANG
+
+
+def test_pintu_dibuka_saat_kosong_langsung_analisis_tanpa_tombol(locker):
+    """Pintu dibuka saat kosong = siklus titip baru, tanpa perlu tombol."""
+    atur_sensor(locker, door="closed", lock="locked", object="empty")
+    locker.state = L.IDLE_OPEN
+    locker._boleh_analisis = False
+    locker._siklus_dari_kosong = False
+
+    locker._tangani("DOOR", {"state": "open"})
+    assert locker._siklus_dari_kosong is True
+
+    locker._tangani("OBJECT", {"state": "present"})
+    assert locker._boleh_analisis is True
+    assert locker.state == L.PAKET_MASUK
+
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+    locker._tangani("DOOR", {"state": "closed"})
+    locker._tangani("LOCK", {"state": "locked"})
+    assert locker.state == L.MENUNGGU_TENANG
+
+
+def test_unlock_reject_saat_paket_masih_ada_tidak_arm_ulang(locker):
+    """Unlock karena reject membuka pintu saat paket masih ada: bukan siklus baru."""
+    locker.state = L.PAKET_MASUK
+    locker._boleh_analisis = False
+    locker._siklus_dari_kosong = False
+    atur_sensor(locker, door="open", lock="released", object="present")
+
+    locker._tangani("DOOR", {"state": "open"})
+    assert locker._siklus_dari_kosong is False
+
+    locker._tangani("OBJECT", {"state": "present"})
+    locker._tick()
+    assert locker.state == L.PAKET_MASUK
+    assert locker._tenang_sampai == 0.0
+
+    # Paket lama diambil; pintu ditutup lalu dibuka lagi saat kosong.
+    locker._tangani("OBJECT", {"state": "empty"})
+    assert locker.state == L.IDLE_OPEN
+    locker._tangani("DOOR", {"state": "closed"})
+    atur_sensor(locker, door="open", lock="released", object="empty")
+    locker._tangani("DOOR", {"state": "open"})
+    assert locker._siklus_dari_kosong is True
+
+    locker._tangani("OBJECT", {"state": "present"})
+    assert locker._boleh_analisis is True
+
+
+def test_restart_tidak_mengulang_paket_yang_sudah_ditolak(locker, app):
+    dep = Deposit(captured_at=sekarang(), attempt_no=1, result="ditolak")
+    db.session.add(dep)
+    db.session.flush()
+    locker.state = L.PAKET_MASUK
+    locker.reject_count = 1
+    locker.deposit_id = dep.id
+    locker._simpan()
+    db.session.commit()
+
+    locker._pulihkan()
+
+    assert locker._boleh_analisis is False
+    assert locker.state == L.PAKET_MASUK
 
 
 def test_auto_unlock_dibatasi_dan_naik_ke_tunggu_admin(locker):
@@ -289,12 +400,15 @@ def test_pengambilan_selesai_saat_pintu_ditutup_tanpa_event_object(locker, app):
         db.session.add(p)
         db.session.commit()
         locker.state = L.PENGAMBILAN
+        locker._boleh_analisis = False
         locker._ambil_parcel_id = p.id
         locker._pengambilan_terbuka = True
         atur_sensor(locker, door="closed", lock="locked", object="empty")
         locker._tick()
         assert locker.state == L.DIAMBIL
         assert db.session.get(Parcel, p.id).status == "diambil"
+        assert locker._boleh_analisis is False
+        assert locker._siklus_dari_kosong is False
 
 
 def test_pengambilan_batal_kembali_tersimpan(locker, app):
@@ -311,6 +425,17 @@ def test_pengambilan_batal_kembali_tersimpan(locker, app):
     locker._tick()
     assert locker.state == L.TERSIMPAN
     assert "PENGAMBILAN_BATAL" in [e.type for e in Event.query.all()]
+
+def test_reset_admin_tidak_memicu_capture_saat_benda_masih_ada(locker):
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+    locker.state = L.TUNGGU_ADMIN
+    locker._boleh_analisis = False
+
+    assert locker.aksi_admin("reset")["ok"]
+
+    assert locker._boleh_analisis is False
+    assert locker.state == L.IDLE_OPEN
+
 
 def test_reset_admin_membersihkan_paket_tersimpan_saat_loker_kosong(locker, app):
     from app.models import Resident

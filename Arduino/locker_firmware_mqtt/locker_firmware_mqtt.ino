@@ -483,13 +483,18 @@ void jagaMqtt() {
   static char topikOnlineMqtt[160];
   const char *will = "{\"online\":false}";
 
-  snprintf(uriMqtt, sizeof(uriMqtt), "ws://%s:%d%s",
-           MQTT_HOST, MQTT_PORT, MQTT_WS_PATH);
+  if (strlen(MQTT_WS_PATH) > 0) {
+    snprintf(uriMqtt, sizeof(uriMqtt), "ws://%s:%d%s",
+             MQTT_HOST, MQTT_PORT, MQTT_WS_PATH);
+  } else {
+    snprintf(uriMqtt, sizeof(uriMqtt), "mqtt://%s:%d",
+             MQTT_HOST, MQTT_PORT);
+  }
   snprintf(idMqtt, sizeof(idMqtt), "%s-esp32", MQTT_DEVICE_ID);
   snprintf(topikOnlineMqtt, sizeof(topikOnlineMqtt), "%s",
            topik("online").c_str());
 
-  Serial.print("Menyambung MQTT (WebSocket) ke ");
+  Serial.print("Menyambung MQTT ke ");
   Serial.println(uriMqtt);
 
   esp_mqtt_client_config_t konf = {};
