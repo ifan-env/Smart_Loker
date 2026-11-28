@@ -1,7 +1,7 @@
 {% extends "admin/_shell.html" %}
 {% block judul %}Monitor Loker · Smart Locker{% endblock %}
 {% block judul_halaman %}Monitor Loker{% endblock %}
-{% block sub %}Kompartemen A · {{ status.serial.mode|upper }}{% if status.serial.port %} {{ status.serial.port }}{% endif %} · kamera {{ status.kamera }}{% endblock %}
+{% block sub %}Kompartemen A · {% if status.serial.mode == 'mock' %}Simulator{% elif status.serial.port %}Port {{ status.serial.port }}{% elif status.serial.broker %}Broker {{ status.serial.broker }}{% else %}Perangkat{% endif %} · Kamera {{ status.kamera }}{% endblock %}
 
 {% block aksi %}
   <button class="tombol" data-aksi="cal" data-sukses="Kalibrasi dikirim ke ESP32">Kalibrasi</button>
@@ -24,14 +24,14 @@
 
 <div class="status-strip">
   <span class="chip" id="chip-koneksi"><i></i><span id="teks-koneksi">Menyambung…</span></span>
-  <span class="chip" id="chip-serial"><i></i><span id="teks-serial">Serial —</span></span>
+  <span class="chip" id="chip-serial"><i></i><span id="teks-serial">Perangkat —</span></span>
   <span class="chip" id="chip-update">Diperbarui <b id="v-update">—</b></span>
 </div>
 
 <div class="grid grid-monitor">
   <div class="panggung">
     <div class="kamera">
-      <span class="badge" id="badge-kamera">FOTO TERAKHIR</span>
+      <span class="badge" id="badge-kamera">KAMERA</span>
       <div class="bingkai">
         <button class="bingkai-tombol" id="buka-foto" type="button" hidden
                 aria-label="Perbesar foto terakhir">
@@ -40,11 +40,11 @@
           <span class="zoom-petunjuk" aria-hidden="true">⤢</span>
         </button>
         <div class="siluet" id="siluet">
-          <div class="kepala"></div>
-          <div class="badan"></div>
+          <span class="ikon" aria-hidden="true">▣</span>
+          <span>Belum ada foto</span>
         </div>
       </div>
-      <div class="kamera-ket" id="foto-ket">Belum ada foto</div>
+      <div class="kamera-ket" id="foto-ket" hidden>Belum ada foto</div>
     </div>
 
     <svg id="loker" class="loker" viewBox="380 200 380 590" role="img" aria-label="Ilustrasi loker">
@@ -79,7 +79,7 @@
       <g transform="matrix(155.9 -90 0 260 579.6 500)">
         <g class="daun">
           <rect x="0.05" y="0.04" width="0.9" height="0.92" fill="#f7f5fd"
-                stroke="#9b7bea" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                stroke="#6a63e8" stroke-width="2" vector-effect="non-scaling-stroke"/>
           <rect x="0.13" y="0.1" width="0.74" height="0.8" fill="none"
                 stroke="#e2dbf7" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
           <rect x="0.07" y="0.2" width="0.04" height="0.1" fill="#8a7bb8"/>
@@ -95,7 +95,7 @@
       <g class="pin" id="pin-kamera" transform="translate(620,296)">
         <path d="M18 0C27.9 0 36 8 36 18C36 30 18 44 18 44C18 44 0 30 0 18C0 8 8.1 0 18 0Z"/>
         <circle cx="18" cy="17" r="11" fill="#fff"/>
-        <text x="18" y="22" font-size="11" text-anchor="middle" fill="#5b3fc4">▣</text>
+        <text x="18" y="22" font-size="11" text-anchor="middle" fill="#4c44c9">▣</text>
       </g>
       <g class="pin" id="pin-lampu" transform="translate(560,330)">
         <path d="M18 0C27.9 0 36 8 36 18C36 30 18 44 18 44C18 44 0 30 0 18C0 8 8.1 0 18 0Z"/>
@@ -124,7 +124,7 @@
         </div>
       </div>
 
-      <div class="stepper">
+      <div class="stepper" id="stepper">
         <div class="jalur"><div class="isi" id="stepper-isi"></div></div>
         <div class="titik" id="stepper-titik">
           {% for i in range(5) %}<span></span>{% endfor %}
@@ -134,31 +134,41 @@
         </div>
       </div>
 
-      <div class="banner catatan-solenoid">Solenoid 3000 ms · maksimum 3000 ms</div>
+      <dl class="detail-ringkas">
+        <div><dt>Sejak</dt><dd id="v-sejak">—</dd></div>
+        <div><dt>Catatan</dt><dd id="v-catatan">—</dd></div>
+        <div><dt>Penolakan</dt><dd id="v-tolak">—</dd></div>
+        <div><dt>Auto-unlock</dt><dd id="v-auto">—</dd></div>
+        <div id="baris-deposit" hidden><dt>Deposit</dt><dd id="v-deposit">—</dd></div>
+      </dl>
+
+      <div class="banner catatan-solenoid">Durasi buka kunci {{ status.unlock_ms }} ms</div>
     </div>
 
-    <div class="kartu">
+    <div class="kartu kartu-lampu">
       <div class="kepala-kartu">
         <div>
           <h2>Lampu LED</h2>
-          <p class="sub" id="label-lampu-ket">Mati otomatis 2 menit</p>
+          <p class="sub" id="label-lampu-ket">Mati otomatis {{ (status.lampu_maks / 60)|round|int }} menit</p>
         </div>
         <button class="toggle" id="toggle-lampu" data-on="0" title="Nyalakan / matikan lampu"></button>
       </div>
 
-      <div class="bohlam padam" id="bohlam">
-        <div class="glow"></div>
-        <div class="inti"></div>
-        <div class="base"></div>
-      </div>
+      <div class="isi-lampu">
+        <div class="bohlam padam" id="bohlam">
+          <div class="glow"></div>
+          <div class="inti"></div>
+          <div class="base"></div>
+        </div>
 
-      <div class="timer">
-        <div class="trek"><div class="isi" id="timer-isi" style="width: 0%"></div></div>
-        <div class="nilai" id="label-lampu">0:00</div>
+        <div class="timer">
+          <div class="trek"><div class="isi" id="timer-isi" style="width: 0%"></div></div>
+          <div class="nilai" id="label-lampu">0:00</div>
+        </div>
       </div>
     </div>
 
-    <div class="kartu">
+    <div class="kartu kartu-analisis">
       <div class="kepala-kartu">
         <div>
           <h2>Hasil analisis</h2>
@@ -192,7 +202,7 @@
       <a class="tautan-kecil" href="{{ url_for('admin.deposits') }}">Lihat semua penitipan →</a>
     </div>
 
-    <div class="kartu">
+    <div class="kartu kartu-aktivitas">
       <div class="kepala-kartu">
         <div>
           <h2>Aktivitas terbaru</h2>
@@ -226,7 +236,7 @@
   </div>
   <div class="item">
     <span class="ikon">⚿</span>
-    <div><div class="judul">Kait solenoid</div>
+    <div><div class="judul">Kunci solenoid</div>
       <div class="ket" id="v-lock">—</div></div>
   </div>
   <div class="item">
@@ -278,7 +288,7 @@ const HASIL = { diterima: 'Diterima', ditolak: 'Ditolak', perlu_manual: 'Perlu m
 const PILL_HASIL = { diterima: 'ok', ditolak: 'err', perlu_manual: 'warn' };
 const METODE = { barcode: 'Barcode', resi: 'Nomor resi', nama: 'Nama penerima', manual: 'Manual admin', simulasi: 'Simulasi' };
 const JENIS_EVENT = {
-  STATE: 'Perubahan state', DOOR: 'Pintu', LOCK: 'Kait solenoid', OBJECT: 'Sensor jarak',
+  STATE: 'Perubahan state', DOOR: 'Pintu', LOCK: 'Kunci solenoid', OBJECT: 'Sensor jarak',
   RFID: 'Kartu RFID', RFID_TAK_DIKENAL: 'Kartu tidak dikenal', ANALISIS: 'Analisis gambar',
   PAKET_TERSIMPAN: 'Paket tersimpan', DITOLAK: 'Paket ditolak', PERLU_MANUAL: 'Perlu tindakan admin',
   PENGAMBILAN_DIMULAI: 'Pengambilan dimulai', PENGAMBILAN_BATAL: 'Pengambilan batal',
@@ -287,6 +297,7 @@ const JENIS_EVENT = {
   BUKA_DITOLAK: 'Buka manual ditolak', BUKA_PAKSA: 'Buka paksa (darurat)',
   ALERT_DOOR_FORCED: 'Pintu dibuka paksa', ALERT_LOCK_FORCED: 'Kunci dibuka paksa',
   PERHATIAN: 'Perhatian', OTP_GAGAL: 'OTP salah', KALIBRASI_OTOMATIS: 'Kalibrasi otomatis',
+  KALIBRASI_OK: 'Kalibrasi berhasil', FIRMWARE_ERR: 'Error sensor/firmware',
   PINTU_TERBUKA_LAMA: 'Pintu terbuka lama', NAMA_AMBIGU: 'Nama ambigu',
   PANTAU_KARTU: 'Mode daftar kartu dibuka', KARTU_TERBACA: 'Kartu tertempel',
   PANTAU_KARTU_SELESAI: 'Mode daftar kartu selesai',
@@ -296,6 +307,7 @@ const JENIS_EVENT = {
 };
 
 let sisaLampu = Number(AWAL.lampu_sisa || 0);
+let lampuMaks = Number(AWAL.lampu_maks || 120);
 let fotoAktif = null;
 
 function pill(elemen, teks, kelas) {
@@ -311,6 +323,7 @@ function waktu(iso) {
 
 function gambarStepper(state) {
   const i = URUT[state] ?? 0;
+  el('stepper').classList.toggle('gagal', state === 'TUNGGU_ADMIN');
   el('stepper-isi').style.width = (i / 4 * 100) + '%';
   [...el('stepper-titik').children].forEach((t, n) => t.classList.toggle('lewat', n <= i));
   [...el('stepper-nama').children].forEach((t, n) => t.classList.toggle('lewat', n <= i));
@@ -321,7 +334,8 @@ function gambarLampu(nyala) {
   el('toggle-lampu').classList.toggle('on', nyala);
   el('toggle-lampu').dataset.on = nyala ? '1' : '0';
   el('cahaya').classList.toggle('nyala', nyala);
-  el('timer-isi').style.width = nyala ? Math.min(100, sisaLampu / 120 * 100) + '%' : '0%';
+  el('timer-isi').style.width = nyala
+    ? Math.min(100, sisaLampu / (lampuMaks || 120) * 100) + '%' : '0%';
   const m = Math.floor(sisaLampu / 60), s = sisaLampu % 60;
   el('label-lampu').textContent = `${m}:${String(s).padStart(2, '0')}`;
   el('label-lampu-ket').textContent = nyala ? 'Menyala, mati otomatis' : 'Mati';
@@ -363,11 +377,15 @@ function gambarFoto(nama, id) {
     img.hidden = false;
     tombol.hidden = false;
     el('siluet').hidden = true;
+    el('foto-ket').hidden = false;
+    el('badge-kamera').textContent = 'FOTO TERAKHIR';
     el('foto-ket').textContent = id ? `Deposit #${id}` : 'Foto bukti';
   } else {
     img.hidden = true;
     tombol.hidden = true;
     el('siluet').hidden = false;
+    el('foto-ket').hidden = true;
+    el('badge-kamera').textContent = 'KAMERA';
     el('foto-ket').textContent = 'Belum ada foto';
   }
 }
@@ -406,8 +424,18 @@ function perbarui(d) {
     el('teks-admin').textContent = d.catatan ? ` · ${d.catatan}` : '';
   }
   pill(el('pill-state'), LABEL_STATE[state] || state, PILL_STATE[state] || 'neut');
-  el('label-kondisi').textContent = KONDISI[state] || '—';
+  el('label-kondisi').textContent =
+    state === 'PAKET_MASUK' && d.boleh_analisis === false
+      ? 'paket sudah dianalisis — angkat paket untuk memulai siklus baru'
+      : (KONDISI[state] || '—');
   gambarStepper(state);
+
+  el('v-sejak').textContent = waktu(d.sejak);
+  el('v-catatan').textContent = d.catatan || '—';
+  el('v-tolak').textContent = `${d.reject_count ?? 0} / ${d.batas_tolak ?? '—'}`;
+  el('v-auto').textContent = `${d.auto_unlock_count ?? 0} / ${d.auto_unlock_maks ?? '—'}`;
+  el('baris-deposit').hidden = !d.deposit_id;
+  el('v-deposit').textContent = d.deposit_id ? `#${d.deposit_id}` : '—';
 
   const s = d.sensor || {};
   const pintuTerbuka = s.door === 'open';
@@ -425,18 +453,19 @@ function perbarui(d) {
   el('pin-kamera').setAttribute('class', 'pin ' + (d.analisis ? 'aktif' : 'mati'));
 
   el('v-door').textContent = pintuTerbuka ? 'Terbuka' : 'Tertutup';
-  el('v-lock').textContent = terkunci ? 'Terkunci (istirahat)' : 'Terlepas (sesaat)';
-  el('v-object').textContent = ada
-    ? (s.dist ? `Ada benda · ${s.dist} cm` : 'Ada benda')
-    : 'Kosong';
+  el('v-lock').textContent = terkunci ? 'Terkunci' : 'Terbuka';
+  const infoJarak = [
+    s.dist != null ? `${Number(s.dist).toFixed(1)} cm` : null,
+    s.baseline != null ? `baseline ${Number(s.baseline).toFixed(1)} cm` : 'belum kalibrasi',
+  ].filter(Boolean).join(' · ');
+  el('v-object').textContent = `${ada ? 'Ada benda' : 'Kosong'} · ${infoJarak}`;
 
   const terhubung = !!(d.serial && d.serial.terhubung);
   el('chip-serial').className = 'chip ' + (terhubung ? 'on' : 'off');
-  el('teks-serial').textContent = terhubung
-    ? `Serial ${d.serial.mode === 'real' ? 'ESP32' : 'simulator'} terhubung`
-    : 'Serial terputus';
+  const namaTransport = d.serial && d.serial.mode === 'mock' ? 'Simulator' : 'ESP32';
+  el('teks-serial').textContent = namaTransport + (terhubung ? ' terhubung' : ' terputus');
   document.querySelectorAll('[data-aksi], #toggle-lampu').forEach(b => {
-    b.disabled = !terhubung && d.serial && d.serial.mode === 'real';
+    b.disabled = !terhubung && d.serial && d.serial.mode !== 'mock';
   });
 
   // Tombol buka manual ditahan selama ada paket di dalam: paket hanya boleh
@@ -449,9 +478,10 @@ function perbarui(d) {
     if (blokirBuka) tombolBuka.disabled = true;
     tombolBuka.title = blokirBuka
       ? 'Tidak bisa dibuka: ada paket di dalam loker (pakai RFID/OTP)'
-      : 'Buka kait solenoid secara manual';
+      : 'Buka kunci solenoid secara manual';
   }
 
+  lampuMaks = Number(d.lampu_maks || lampuMaks);
   sisaLampu = Number(d.lampu_sisa || 0);
   gambarLampu(nyala);
   gambarAnalisis(d.analisis);
@@ -528,7 +558,7 @@ document.querySelectorAll('[data-aksi]').forEach(b => b.onclick = () => {
 
 el('toggle-lampu').onclick = () => {
   const nyala = el('toggle-lampu').dataset.on !== '1';
-  sisaLampu = nyala ? 120 : 0;
+  sisaLampu = nyala ? lampuMaks : 0;
   gambarLampu(nyala);
   kirim('/api/admin/light', { on: nyala }, null, nyala ? 'Lampu dinyalakan' : 'Lampu dimatikan');
 };

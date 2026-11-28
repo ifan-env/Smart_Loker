@@ -3,72 +3,145 @@
 {% block judul_halaman %}Beranda{% endblock %}
 {% block sub %}Ringkasan loker · {{ sekarang|tanggal }}{% endblock %}
 {% block aksi %}
+  <span class="status-live {{ 'ok' if status.serial.terhubung else 'err' }}">
+    <span class="denyut"></span>
+    {{ 'Terhubung' if status.serial.terhubung else 'Terputus' }} · {{ status.serial.mode }}
+  </span>
   <a class="tombol gelap" href="{{ url_for('admin.monitor') }}">Buka monitor</a>
 {% endblock %}
 
+{% block kelas_isi %}isi-beranda{% endblock %}
 {% block isi %}
-<div class="grid grid-4">
-  <div class="kartu kartu-stat">
-    <div class="label">Paket tersimpan</div>
-    <div class="angka">{{ ringkasan.tersimpan }}</div>
-    <div class="ket">menunggu diambil</div>
-  </div>
-  <div class="kartu kartu-stat">
-    <div class="label">Perlu tindakan</div>
-    <div class="angka">{{ ringkasan.perlu_manual }}</div>
-    <div class="ket">deposit tanpa penerima</div>
-  </div>
-  <div class="kartu kartu-stat">
-    <div class="label">Penghuni aktif</div>
-    <div class="angka">{{ ringkasan.resident }}</div>
-    <div class="ket">akun terdaftar</div>
-  </div>
-  <div class="kartu kartu-stat">
-    <div class="label">Anomali</div>
-    <div class="angka">{{ ringkasan.anomali }}</div>
-    <div class="ket">kejadian tingkat warning</div>
-  </div>
-</div>
+<div class="beranda">
 
-<div class="grid grid-2" style="margin-top:16px;grid-template-columns:1.6fr 1fr">
-  <div class="kartu">
-    <h2>Aktivitas terbaru</h2>
-    <div class="aktivitas">
-      {% for e in aktivitas %}
-        <div class="baris">
-          <span class="titik" style="background:
-            {%- if e.type in ('PAKET_TERSIMPAN', 'DIAMBIL') %}#2e8b68
-            {%- elif e.severity == 'warning' %}#a8731a
-            {%- else %}#5b3fc4{% endif %}"></span>
-          <div class="isi">
-            <div class="judul">{{ e.type|replace('_', ' ')|title }}</div>
-            <div class="ket">{{ e.payload|ringkas(90) }}</div>
-          </div>
-          <span class="waktu">{{ e.created_at|jam('%H:%M') }}</span>
+  <section class="kartu ringkas">
+    <a class="ringkas-item" href="{{ url_for('admin.monitor') }}">
+      <div class="ringkas-label">Paket tersimpan</div>
+      <div class="ringkas-angka">{{ ringkasan.tersimpan }}</div>
+      <div class="ringkas-ket">menunggu diambil</div>
+    </a>
+    <a class="ringkas-item" href="{{ url_for('admin.deposits') }}">
+      <div class="ringkas-label">Perlu tindakan</div>
+      <div class="ringkas-angka {{ 'merah' if ringkasan.perlu_manual else '' }}">{{ ringkasan.perlu_manual }}</div>
+      <div class="ringkas-ket">deposit tanpa penerima</div>
+    </a>
+    <a class="ringkas-item" href="{{ url_for('admin.kamar') }}">
+      <div class="ringkas-label">Penghuni aktif</div>
+      <div class="ringkas-angka">{{ ringkasan.resident }}</div>
+      <div class="ringkas-ket">akun terdaftar</div>
+    </a>
+    <a class="ringkas-item" href="{{ url_for('admin.events', severity='warning') }}">
+      <div class="ringkas-label">Anomali · 24 jam</div>
+      <div class="ringkas-angka {{ 'merah' if ringkasan.anomali else '' }}">{{ ringkasan.anomali }}</div>
+      <div class="ringkas-ket">kejadian tingkat warning</div>
+    </a>
+  </section>
+
+  <div class="ber-grid">
+    <section class="kartu kartu-lini">
+      <div class="kartu-kepala">
+        <div>
+          <h2>Aktivitas terbaru</h2>
+          <p class="sub">10 kejadian terakhir</p>
         </div>
-      {% else %}
-        <p class="sub">Belum ada kejadian.</p>
-      {% endfor %}
+        <a class="tautan-kecil" href="{{ url_for('admin.events') }}">Semua log →</a>
+      </div>
+
+      <ol class="lini">
+        {% for e in aktivitas %}
+          {% set jenis = 'ok' if e.type in ('PAKET_TERSIMPAN', 'DIAMBIL') else ('warn' if e.severity == 'warning' else 'info') %}
+          <li class="lini-item">
+            <time class="lini-waktu" title="{{ e.created_at|waktu }}">{{ e.created_at|jam('%H:%M') }}</time>
+            <span class="lini-titik {{ jenis }}"></span>
+            <div class="lini-isi">
+              <div class="lini-judul">
+                {{ e.type|rapi }}
+                {% if e.severity == 'warning' %}<span class="lini-tag">peringatan</span>{% endif %}
+              </div>
+              <p>{{ e.payload|ringkas(90) }}</p>
+            </div>
+          </li>
+        {% else %}
+          <li class="sub">Belum ada kejadian.</li>
+        {% endfor %}
+      </ol>
+    </section>
+
+    <div class="ber-kanan">
+      <section class="kartu">
+        {% set total = denyut|sum(attribute='jumlah') %}
+        {% set maks = [denyut|map(attribute='jumlah')|max, 1]|max %}
+        <div class="kartu-kepala">
+          <div>
+            <h2>Denyut aktivitas</h2>
+            <p class="sub">12 jam terakhir</p>
+          </div>
+          <span class="angka-kecil">{{ total }}</span>
+        </div>
+        {% if total %}
+        <div class="denyut-grafik">
+          {% for b in denyut %}
+            <div class="denyut-kolom" title="{{ b.jumlah }} kejadian · jam {{ b.jam|jam('%H:%M') }}">
+              <div class="denyut-lajur">
+                {% if b.jumlah %}<em class="denyut-nilai">{{ b.jumlah }}</em>{% endif %}
+                <div class="denyut-batang{{ '' if b.jumlah else ' kosong' }}" style="height: {{ (b.jumlah / maks * 100)|round(1) }}%"></div>
+              </div>
+              <span>{{ b.jam|jam('%H') }}</span>
+            </div>
+          {% endfor %}
+        </div>
+        {% else %}
+          <p class="denyut-kosong">Tidak ada aktivitas dalam 12 jam terakhir.</p>
+        {% endif %}
+      </section>
+
+      <section class="kartu kartu-perangkat">
+        <h2>Kondisi perangkat</h2>
+        <div class="perangkat">
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'err' if status.state == 'TUNGGU_ADMIN' else ('warn' if status.state == 'TERSIMPAN_PERLU_MANUAL' else 'ok') }}"></span>
+            <span class="dev-nama">Status loker</span>
+            <span class="dev-nilai">{{ status.state|rapi }}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'ok' if status.serial.terhubung else 'err' }}"></span>
+            <span class="dev-nama">ESP32</span>
+            <span class="dev-nilai">{{ 'Terhubung' if status.serial.terhubung else 'Terputus' }} · {{ status.serial.mode }}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'info' if status.kamera == 'mock' else 'ok' }}"></span>
+            <span class="dev-nama">Kamera dalam</span>
+            <span class="dev-nilai">{{ status.kamera }}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'ok' if status.svm.epoch_terbaik else 'err' }}"></span>
+            <span class="dev-nama">Model SVM</span>
+            <span class="dev-nilai">v{{ status.svm.epoch_terbaik or '-' }} · {{ status.svm.jumlah_fitur or '-' }} fitur</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'ok' if telegram_aktif else 'neut' }}"></span>
+            <span class="dev-nama">Telegram</span>
+            <span class="dev-nilai">{{ 'Aktif' if telegram_aktif else 'Nonaktif' }}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'warn' if status.sensor.door == 'open' else 'ok' }}"></span>
+            <span class="dev-nama">Pintu &amp; kunci</span>
+            <span class="dev-nilai">{{ status.sensor.door|sensor }} · {{ status.sensor.lock|sensor }}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'info' if status.sensor.object == 'present' else ('warn' if status.sensor.baseline is none else 'neut') }}"></span>
+            <span class="dev-nama">Isi &amp; jarak sensor</span>
+            <span class="dev-nilai">{{ status.sensor.object|sensor }}{% if status.sensor.dist is not none %} · {{ '%.1f'|format(status.sensor.dist) }} cm{% endif %}{% if status.sensor.baseline is not none %} · baseline {{ '%.1f'|format(status.sensor.baseline) }} cm{% else %} · belum kalibrasi{% endif %}</span>
+          </div>
+          <div class="dev-baris">
+            <span class="dev-titik {{ 'info' if status.analisis else 'neut' }}"></span>
+            <span class="dev-nama">Deposit terakhir</span>
+            <span class="dev-nilai">{% if status.analisis %}#{{ status.analisis.id }} · {{ status.analisis.hasil|rapi }}{% else %}Belum ada{% endif %}</span>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
-  <div class="kartu">
-    <h2>Kondisi perangkat</h2>
-    <div class="perangkat">
-      <div class="baris"><span>ESP32 (serial)</span>
-        <span class="pill {{ 'ok' if status.serial.terhubung else 'err' }}">
-          {{ 'Terhubung' if status.serial.terhubung else 'Terputus' }} · {{ status.serial.mode }}</span></div>
-      <div class="baris"><span>Kamera dalam</span>
-        <span class="pill {{ 'info' if status.kamera == 'mock' else 'ok' }}">{{ status.kamera }}</span></div>
-      <div class="baris"><span>Model SVM</span>
-        <span class="pill info">v{{ status.svm.epoch_terbaik or '-' }} · {{ status.svm.jumlah_fitur or '-' }} fitur</span></div>
-      <div class="baris"><span>Versi sklearn</span>
-        <span class="pill neut">{{ status.svm.sklearn or '-' }}</span></div>
-      <div class="baris"><span>Telegram</span>
-        <span class="pill {{ 'ok' if telegram_aktif else 'neut' }}">{{ 'Aktif' if telegram_aktif else 'Nonaktif' }}</span></div>
-      <div class="baris"><span>Pintu &amp; kunci</span>
-        <span class="pill ok">{{ status.sensor.door|sensor }} · {{ status.sensor.lock|sensor }}</span></div>
-    </div>
-  </div>
 </div>
 {% endblock %}

@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from flask import Flask, current_app, session
+from flask import Flask, abort, current_app, request, session
 from flask_sqlalchemy import SQLAlchemy
 
 from .config import Config
-from .models import Resident, db
+from .models import Event, Resident, db
 from .services.bus import Bus
 from .services.camera_service import CameraService
 from .services.locker_service import LockerService
+from .services.mqtt_service import MqttService
 from .services.notify import Notifier
 from .services.serial_service import SerialService
 from .services import svm_service
@@ -77,11 +78,31 @@ def _siapkan_svm(app):
             cfg["MODEL_PATH"],
             jumlah_fitur_diharapkan=cfg["JUMLAH_FITUR"],
             margin_min=cfg["SVM_MIN_MARGIN"],
+            sklearn_diharapkan=cfg["SKLEARN_DIHARAPKAN"],
         )
     except Exception:
         # Aplikasi tetap boleh jalan (halaman admin & web), tapi analisis
         # paket akan gagal dengan pesan jelas. Lebih baik daripada crash total.
         log.exception("Model SVM gagal dimuat dari %s", cfg["MODEL_PATH"])
+
+
+def _bersihkan_data_lama(app):
+    """Buang foto dan event yang lebih tua dari FOTO_RETENSI_HARI."""
+    hari = int(app.config["FOTO_RETENSI_HARI"])
+    batas = datetime.now(timezone.utc) - timedelta(days=hari)
+    folder = app.config["UPLOAD_DIR"]
+    for berkas in folder.iterdir():
+        if not berkas.is_file() or berkas.name.startswith("."):
+            continue
+        dibuat = datetime.fromtimestamp(berkas.stat().st_mtime, timezone.utc)
+        if dibuat < batas:
+            try:
+                berkas.unlink()
+            except OSError:
+                log.warning("Gagal menghapus foto lama %s", berkas, exc_info=True)
+    Event.query.filter(Event.created_at < batas.replace(tzinfo=None)).delete(
+        synchronize_session=False)
+    db.session.commit()
 
 
 def create_app(config_object=Config):
@@ -97,6 +118,7 @@ def create_app(config_object=Config):
         app.config["UPLOAD_DIR"].mkdir(parents=True, exist_ok=True)
         db.create_all()
         _seed()
+        _bersihkan_data_lama(app)
         _siapkan_svm(app)
 
     bus = Bus()
@@ -106,17 +128,27 @@ def create_app(config_object=Config):
     camera = CameraService(cfg)
 
     locker_holder = {}
-    serial = SerialService(
-        cfg,
-        lambda jenis, payload: locker_holder["locker"].kirim_event(jenis, payload),
-    )
-    locker = LockerService(app, cfg, serial, camera, notifier, bus)
+    mode_hardware = str(app.config.get("HARDWARE_MODE") or "mock").lower()
+    if mode_hardware not in ("mqtt", "serial", "mock"):
+        log.warning("HARDWARE_MODE=%r tidak dikenal, memakai mock", mode_hardware)
+        mode_hardware = "mock"
+
+    def _ke_locker(jenis, payload):
+        locker_holder["locker"].kirim_event(jenis, payload)
+
+    if mode_hardware == "serial":
+        perangkat = SerialService(cfg, _ke_locker)
+    else:
+        perangkat = MqttService(cfg, _ke_locker, mock=(mode_hardware == "mock"))
+
+    locker = LockerService(app, cfg, perangkat, camera, notifier, bus)
     locker_holder["locker"] = locker
 
     app.extensions["bus"] = bus
     app.extensions["notifier"] = notifier
     app.extensions["camera"] = camera
-    app.extensions["serial"] = serial
+    app.extensions["hardware"] = perangkat
+    app.extensions["serial"] = perangkat      # nama lama, dipakai template/API
     app.extensions["locker"] = locker
 
     from .routes.admin import bp_admin
@@ -127,8 +159,15 @@ def create_app(config_object=Config):
     app.register_blueprint(bp_api)
     app.register_blueprint(bp_admin)
 
+    @app.before_request
+    def _tolak_lintas_situs():
+        """POST lintas situs ditolak; SameSite=Lax tetap dipasang sebagai lapis kedua."""
+        if (request.method in ("POST", "PUT", "PATCH", "DELETE")
+                and request.headers.get("Sec-Fetch-Site") == "cross-site"):
+            abort(403)
+
     if app.config.get("START_SERVICES", True):
-        serial.mulai()
+        perangkat.mulai()
         locker.mulai()
 
     @app.context_processor

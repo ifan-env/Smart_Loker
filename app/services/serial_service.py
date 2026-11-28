@@ -360,6 +360,11 @@ class SerialService:
             elif jenis in ("PONG", "OK", "ERR"):
                 if jenis == "OK":
                     self._terapkan_ok(payload)
+                elif jenis == "ERR":
+                    try:
+                        self.on_event("ERR", payload)
+                    except Exception:
+                        log.exception("Handler event gagal untuk ERR")
                 self._jawab.put((jenis, payload))
             elif jenis == "INFO":
                 log.info("ESP32: %s", payload.get("teks"))

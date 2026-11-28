@@ -8,9 +8,10 @@ from app.config import Config
 def app(tmp_path):
     class KonfigUji(Config):
         TESTING = True
-        START_SERVICES = False          # jangan buka serial/kamera saat uji
+        START_SERVICES = False          # jangan buka MQTT/serial/kamera saat uji
         SQLALCHEMY_DATABASE_URI = "sqlite:///" + (tmp_path / "uji.db").as_posix()
         UPLOAD_DIR = tmp_path / "uploads"
+        HARDWARE_MODE = "mock"
         SERIAL_MODE = "mock"
         CAMERA_MODE = "mock"
         # Uji perilaku lama (fail-safe) secara eksplisit; mode kunci pegas

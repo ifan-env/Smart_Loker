@@ -19,12 +19,16 @@ log = logging.getLogger(__name__)
 _bundle = None
 _meta = {}
 
+# Label model eksternal kadang beda ejaan; samakan dengan yang dipakai aplikasi.
+_ALIAS_KELAS = {"bukan_resi": "bukanresi_m"}
+
 
 class SvmError(RuntimeError):
     """Model tidak bisa dipakai; lebih baik gagal di awal daripada salah tebak."""
 
 
-def muat(path, jumlah_fitur_diharapkan=1812, margin_min=0.30):
+def muat(path, jumlah_fitur_diharapkan=1812, margin_min=0.30,
+         sklearn_diharapkan=None):
     """Muat model sekali. Aman dipanggil berkali-kali (idempotent)."""
     global _bundle, _meta
     if _bundle is not None:
@@ -32,22 +36,29 @@ def muat(path, jumlah_fitur_diharapkan=1812, margin_min=0.30):
 
     import sklearn
 
+    if sklearn_diharapkan and sklearn.__version__ != sklearn_diharapkan:
+        raise SvmError(
+            f"scikit-learn {sklearn.__version__} terpasang, model dilatih dengan "
+            f"{sklearn_diharapkan}. Pasang versi yang sama sebelum memakai model."
+        )
+
     bundle = joblib.load(path)
 
     if isinstance(bundle, dict):
-        wajib = {"scaler", "nystroem", "model"}
-        hilang = wajib - set(bundle)
-        if hilang:
-            raise SvmError(f"Bundle model tidak lengkap, kurang: {sorted(hilang)}")
+        if "model" not in bundle:
+            raise SvmError("Bundle model tidak punya kunci 'model'.")
         model = bundle["model"]
-        kelas = [str(k) for k in bundle.get("kelas", getattr(model, "classes_", []))]
-        jumlah = int(bundle.get("jumlah_fitur", jumlah_fitur_diharapkan))
+        kunci_kelas = bundle.get("kelas", getattr(model, "classes_", []))
+        kelas = [_ALIAS_KELAS.get(str(k), str(k)) for k in kunci_kelas]
+        jumlah = int(bundle.get("jumlah_fitur")
+                     or getattr(model, "n_features_in_", jumlah_fitur_diharapkan))
         epoch = bundle.get("epoch_terbaik")
-        jenis = "bundle-epoch"
+        jenis = "bundle"
     else:
         model = bundle
-        kelas = [str(k) for k in getattr(model, "classes_", [])]
-        jumlah = jumlah_fitur_diharapkan
+        kunci_kelas = getattr(model, "classes_", [])
+        kelas = [_ALIAS_KELAS.get(str(k), str(k)) for k in kunci_kelas]
+        jumlah = int(getattr(model, "n_features_in_", jumlah_fitur_diharapkan))
         epoch = None
         jenis = "estimator"
 
@@ -119,14 +130,15 @@ def klasifikasi(img_rgb, margin_min=None):
     if X.shape[1] != _bundle["jumlah_fitur"]:
         raise SvmError(f"Fitur {X.shape[1]} != {_bundle['jumlah_fitur']}")
 
-    if _bundle["scaler"] is not None:
+    if _bundle["scaler"] is not None and _bundle["nystroem"] is not None:
         Xg = _bundle["scaler"].transform(X)
         Xg = _bundle["nystroem"].transform(Xg)
-        label = str(_bundle["model"].predict(Xg)[0])
+        mentah = _bundle["model"].predict(Xg)[0]
         skor = _skor_per_kelas(_bundle["model"], Xg)
     else:
-        label = str(_bundle["model"].predict(X)[0])
+        mentah = _bundle["model"].predict(X)[0]
         skor = _skor_per_kelas(_bundle["model"], X)
+    label = _ALIAS_KELAS.get(str(mentah), str(mentah))
 
     urut = sorted(skor.items(), key=lambda kv: kv[1], reverse=True)
     margin = float(urut[0][1] - urut[1][1]) if len(urut) > 1 else float("inf")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from rapidfuzz import fuzz
+from rapidfuzz.distance import Levenshtein
 
 # Kebingungan khas OCR: huruf yang mirip angka. Dipetakan ke satu bentuk
 # kanonik, diterapkan pada KEDUA sisi perbandingan supaya tetap konsisten.
@@ -26,26 +27,8 @@ def kanonik(teks: str) -> str:
 
 
 def jarak_edit(a: str, b: str) -> int:
-    """Levenshtein distance sederhana (tanpa dependensi luar)."""
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    if len(a) < len(b):
-        a, b = b, a
-    sebelumnya = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        sekarang = [i]
-        for j, cb in enumerate(b, 1):
-            sekarang.append(min(
-                sebelumnya[j] + 1,
-                sekarang[j - 1] + 1,
-                sebelumnya[j - 1] + (ca != cb),
-            ))
-        sebelumnya = sekarang
-    return sebelumnya[-1]
+    """Levenshtein distance (disediakan rapidfuzz)."""
+    return Levenshtein.distance(a, b)
 
 
 def resi_cocok(baca: str, terdaftar: str, jarak_maks: int = 2) -> tuple[bool, float]:

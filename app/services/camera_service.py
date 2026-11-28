@@ -25,11 +25,17 @@ class CameraService:
     def __init__(self, cfg):
         self.cfg = cfg
         self.mock = cfg.CAMERA_MODE == "mock"
+        self.url = (getattr(cfg, "CAMERA_URL", "") or "").strip()
         self._cap = None
         # RLock: _frame_real() boleh memanggil tutup() saat lock masih dipegang.
         self._kunci = threading.RLock()
         self._kelas_paksa = None       # dipakai skenario mock
         self._folder_mock = Path(cfg.FRAME_MOCK_DIR)
+        self._sumber = "mock" if self.mock else ("url" if self.url else "device")
+
+    def sumber(self) -> str:
+        """mock | url | device — dipakai UI/admin untuk menampilkan sumber kamera."""
+        return self._sumber
 
     # ---------- mode mock ----------
     def pilih_kelas(self, kelas: str | None):
@@ -99,6 +105,30 @@ class CameraService:
         return cap
 
     @staticmethod
+    def _buka_stream(url):
+        """Buka stream jaringan (MJPEG/RTSP) dengan batas waktu yang wajar.
+
+        Tanpa batas waktu, alamat yang tidak merespons bisa membuat
+        VideoCapture menggantung lama. Kalau backend FFMPEG menolak parameter
+        timeout, fallback ke pembukaan biasa.
+        """
+        import cv2
+
+        cap = cv2.VideoCapture()
+        try:
+            cap.open(url, cv2.CAP_FFMPEG, [
+                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+            ])
+        except Exception:
+            log.debug("Buka stream dengan timeout gagal, mencoba biasa",
+                      exc_info=True)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(url)
+        return cap
+
+    @staticmethod
     def _siapkan(cap, mjpg: bool, lebar, tinggi):
         """Terapkan format lalu baca frame. Kembalikan (ok, lebar, tinggi).
 
@@ -121,7 +151,42 @@ class CameraService:
                 return True, frame.shape[1], frame.shape[0]
         return False, 0, 0
 
+    def _buka_url(self):
+        """Buka kamera HP lewat URL stream (IP Webcam / DroidCam WiFi)."""
+        minta = (self.cfg.CAMERA_LEBAR, self.cfg.CAMERA_TINGGI)
+        cap = self._buka_stream(self.url)
+        if not cap.isOpened():
+            cap.release()
+            raise CameraError(
+                f"Stream kamera '{self.url}' tidak bisa dibuka. Pastikan aplikasi "
+                f"di HP (IP Webcam/DroidCam) sedang jalan, HP dan laptop satu "
+                f"WiFi, dan URL benar (contoh: http://IP-HP:8080/video)."
+            )
+
+        # Coba resolusi dari .env; stream boleh mengabaikannya dan memberi
+        # ukuran lain — yang penting frame benar-benar bisa dibaca.
+        ok, lebar, tinggi = self._siapkan(cap, False, *minta)
+        if not ok:
+            cap.release()
+            raise CameraError(
+                f"Stream '{self.url}' terbuka tetapi tidak mengirim frame. "
+                f"Cek preview di app HP dan pastikan HP tidak auto-lock."
+            )
+
+        self._cap = cap
+        self._index_aktif = None
+        self._nama_aktif = self.url
+        self._sumber = "url"
+        log.info("Kamera URL %s terbuka (%sx%s)", self.url, lebar, tinggi)
+        if lebar < minta[0] or tinggi < minta[1]:
+            log.warning("Stream hanya memberi %sx%s, diminta %sx%s",
+                        lebar, tinggi, *minta)
+
     def _buka(self):
+        if self.url:
+            self._buka_url()
+            return
+
         index, nama = self._index_kamera()
         minta = (self.cfg.CAMERA_LEBAR, self.cfg.CAMERA_TINGGI)
         # Urutan percobaan: sesuai .env -> MJPG 640x480 -> apa adanya.
@@ -147,6 +212,7 @@ class CameraService:
             )
         self._cap = cap
         self._index_aktif, self._nama_aktif = index, nama
+        self._sumber = "device"
         log.info("Kamera %s (index %s) terbuka (%sx%s)",
                  nama or "tanpa nama", index, lebar, tinggi)
         if lebar < minta[0] or tinggi < minta[1]:
@@ -189,16 +255,24 @@ class CameraService:
         try:
             img = self.ambil()
             nama = getattr(self, "_nama_aktif", "") or ""
-            if not nama:
+            if not nama and not self.mock and not self.url:
                 daftar = self.daftar_kamera()
-                index = getattr(self, "_index_aktif", int(self.cfg.CAMERA_INDEX))
-                if 0 <= index < len(daftar):
+                index = getattr(self, "_index_aktif", None)
+                if index is not None and 0 <= index < len(daftar):
                     nama = daftar[index].strip()
+            if not nama:
+                if self.mock:
+                    nama = "mock"
+                elif self.url:
+                    nama = self.url
+                else:
+                    nama = f"index {getattr(self, '_index_aktif', self.cfg.CAMERA_INDEX)}"
             return {"ok": True, "mode": "mock" if self.mock else "real",
-                    "perangkat": nama or f"index {getattr(self, '_index_aktif', self.cfg.CAMERA_INDEX)}",
+                    "sumber": self._sumber, "perangkat": nama,
                     "ukuran": f"{img.width}x{img.height}"}
         except Exception as exc:
-            return {"ok": False, "mode": "mock" if self.mock else "real", "error": str(exc)}
+            return {"ok": False, "mode": "mock" if self.mock else "real",
+                    "sumber": self._sumber, "error": str(exc)}
 
     def tutup(self):
         with self._kunci:

@@ -1,8 +1,8 @@
 """Halaman penghuni: login, daftar paket, detail, ambil dengan OTP."""
 from __future__ import annotations
 
-from flask import (Blueprint, current_app, flash, redirect, render_template,
-                   request, url_for)
+from flask import (Blueprint, abort, current_app, flash, redirect,
+                   render_template, request, url_for)
 from werkzeug.security import check_password_hash
 
 from ..auth import keluar, login_required, masuk, pengguna
@@ -63,8 +63,13 @@ def tambah_paket():
     if len(resi) < 6:
         flash("Nomor resi minimal 6 karakter.", "error")
         return redirect(url_for("web.daftar"))
+    norm = matcher.normalisasi(resi)
+    if Parcel.query.filter(Parcel.tracking_norm == norm,
+                           Parcel.status.in_(("menunggu", "tersimpan"))).first():
+        flash("Nomor resi itu sudah terdaftar di loker.", "error")
+        return redirect(url_for("web.daftar"))
     db.session.add(Parcel(resident_id=u.id, tracking_number=resi.upper(),
-                          tracking_norm=matcher.normalisasi(resi),
+                          tracking_norm=norm,
                           status="menunggu"))
     db.session.commit()
     flash("Resi didaftarkan. Paket akan dikenali otomatis saat tiba.", "ok")
@@ -93,7 +98,8 @@ def ambil():
         kode = (request.form.get("kode") or "").strip()
         if not kode:
             kode = "".join((request.form.get(f"d{i}") or "") for i in range(1, 7))
-        ok, pesan = current_app.extensions["locker"].verifikasi_otp(kode)
+        ok, pesan = current_app.extensions["locker"].verifikasi_otp(
+            kode, pengguna().id)
         hasil = "ok" if ok else "err"
     return render_template("penghuni/ambil.html", hasil=hasil, pesan=pesan)
 
@@ -101,6 +107,12 @@ def ambil():
 @bp_web.get("/uploads/<path:nama>")
 @login_required
 def upload(nama):
-    """Foto bukti hanya untuk pengguna yang login."""
+    """Foto bukti hanya untuk pemilik paket (atau admin)."""
     from flask import send_from_directory
+
+    u = pengguna()
+    dep = Deposit.query.filter_by(photo_path=nama).first()
+    if (dep is None or dep.parcel is None
+            or (dep.parcel.resident_id != u.id and not u.admin)):
+        abort(404)
     return send_from_directory(current_app.config["UPLOAD_DIR"], nama)

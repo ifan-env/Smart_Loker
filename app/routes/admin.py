@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import (Blueprint, current_app, flash, jsonify, redirect,
                    render_template, request, url_for)
 from werkzeug.security import generate_password_hash
 
 from ..auth import admin_required
-from ..models import Deposit, Event, Parcel, Resident, db
+from ..models import Deposit, Event, Parcel, Resident, db, sekarang
 
 bp_admin = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -17,7 +17,8 @@ bp_admin = Blueprint("admin", __name__, url_prefix="/admin")
 def _normalisasi_uid(nilai):
     """UID yang dikirim ESP32: hex tanpa separator. Terima tempelan 04:A1:B2."""
     bersih = "".join((nilai or "").split()).replace(":", "").replace("-", "")
-    return bersih.upper() or None
+    bersih = "".join(c for c in bersih.upper() if c in "0123456789ABCDEF")
+    return bersih or None
 
 
 def _locker():
@@ -31,20 +32,36 @@ def _telegram_aktif():
 @bp_admin.get("")
 @admin_required
 def beranda():
+    kini = sekarang()
     ringkasan = {
         "resident": Resident.query.filter_by(aktif=True, role="penghuni").count(),
         "tersimpan": Parcel.query.filter_by(status="tersimpan").count(),
         "perlu_manual": Deposit.query.filter_by(result="perlu_manual").count(),
-        "anomali": Event.query.filter(Event.severity == "warning").count(),
+        "anomali": Event.query.filter(
+            Event.severity == "warning",
+            Event.created_at >= kini - timedelta(hours=24)).count(),
     }
-    aktivitas = Event.query.order_by(Event.id.desc()).limit(7).all()
+    aktivitas = Event.query.order_by(Event.id.desc()).limit(10).all()
+
+    # Denyut aktivitas: jumlah kejadian per jam untuk 12 jam terakhir.
+    mulai = kini.replace(minute=0, second=0, microsecond=0) - timedelta(hours=11)
+    jam = [mulai + timedelta(hours=i) for i in range(12)]
+    slot = db.func.strftime("%Y-%m-%d %H", Event.created_at)
+    hitung = dict(
+        db.session.query(slot, db.func.count())
+        .filter(Event.created_at >= mulai)
+        .group_by(slot)
+        .all()
+    )
+    denyut = [{"jam": j, "jumlah": hitung.get(j.strftime("%Y-%m-%d %H"), 0)} for j in jam]
+
     return render_template(
         "admin/beranda.html",
         ringkasan=ringkasan,
         aktivitas=aktivitas,
+        denyut=denyut,
         status=_locker().status(),
         telegram_aktif=_telegram_aktif(),
-        sekarang=datetime.now(),
     )
 
 
@@ -145,6 +162,7 @@ def kamar():
         nomor = (request.form.get("nomor_kamar") or "").strip()
         sandi = request.form.get("password") or ""
         rfid = _normalisasi_uid(request.form.get("rfid_uid"))
+        telegram = (request.form.get("telegram_chat_id") or "").strip() or None
 
         warga = db.session.get(Resident, int(rid)) if rid.isdigit() else None
 
@@ -170,7 +188,7 @@ def kamar():
             db.session.add(Resident(
                 nama=nama, nomor_kamar=nomor,
                 password_hash=generate_password_hash(sandi),
-                rfid_uid=rfid, role="penghuni"))
+                rfid_uid=rfid, telegram_chat_id=telegram, role="penghuni"))
             db.session.add(Event(
                 type="KARTU_DIDAFTARKAN", severity="info",
                 payload=json.dumps({"uid": rfid, "nama": nama}),
@@ -182,6 +200,8 @@ def kamar():
             warga.nama = nama
             warga.nomor_kamar = nomor
             warga.rfid_uid = rfid
+            if "telegram_chat_id" in request.form:
+                warga.telegram_chat_id = telegram
             db.session.add(Event(
                 type="PENGHUNI_DIEDIT", severity="info",
                 payload=json.dumps({"resident_id": warga.id, "lama": lama,
@@ -239,6 +259,9 @@ def upload(nama):
 @admin_required
 def assign_form(deposit_id):
     resident_id = request.form.get("resident_id")
+    if not (resident_id or "").isdigit():
+        flash("Pilih penghuni dulu.", "error")
+        return redirect(url_for("admin.deposits"))
     hasil = _locker().aksi_admin(
         "assign", deposit_id=deposit_id, resident_id=int(resident_id))
     flash("Penerima ditetapkan." if hasil.get("ok") else hasil.get("error", "Gagal"),

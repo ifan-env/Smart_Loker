@@ -51,7 +51,7 @@ const unsigned long DOOR_GRACE_MS       = 3000;   // pintu boleh terbuka sesaat 
 const unsigned long DEBOUNCE_MS         = 50;
 const unsigned long DIST_INTERVAL_MS    = 500;
 const float DIST_REPORT_DELTA_CM        = 2.0;    // lapor jika jarak berubah >= ini
-const float OBJECT_MARGIN_CM            = 3.0;    // dianggap ada benda jika lebih dekat dari baseline - margin
+const float OBJECT_MARGIN_CM            = 1.0;    // dianggap ada benda jika lebih dekat dari baseline - margin
 const unsigned long RFID_REPEAT_MS      = 1500;   // cegah baca kartu yang sama berulang
 
 // ===================== DEBOUNCE =====================

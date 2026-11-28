@@ -22,6 +22,7 @@ import shutil
 
 import pytesseract
 from PIL import Image, ImageFilter
+from rapidfuzz.distance import Levenshtein
 
 # Lokasi umum instalasi Tesseract di Windows (dipakai kalau tidak ada di PATH).
 KANDIDAT_TESSERACT = (
@@ -147,21 +148,7 @@ def _skor(kandidat):
 
 def _jarak(a, b):
     """Jarak edit (Levenshtein) — untuk mendeteksi varian salah baca OCR."""
-    if a == b:
-        return 0
-    if len(a) < len(b):
-        a, b = b, a
-    sebelumnya = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        sekarang = [i]
-        for j, cb in enumerate(b, 1):
-            sekarang.append(min(
-                sebelumnya[j] + 1,        # hapus
-                sekarang[j - 1] + 1,      # sisip
-                sebelumnya[j - 1] + (ca != cb),  # ganti
-            ))
-        sebelumnya = sekarang
-    return sebelumnya[-1]
+    return Levenshtein.distance(a, b)
 
 
 def _mirip(a, b):

@@ -1,8 +1,10 @@
 """Cek kamera yang terpasang dan tentukan CAMERA_INDEX yang benar.
 
 Pakai:
-    python scripts/cek_kamera.py            # pindai index 0-5
-    python scripts/cek_kamera.py --simpan   # simpan snapshot tiap index
+    python scripts/cek_kamera.py                 # pindai index 0-5
+    python scripts/cek_kamera.py --simpan        # simpan snapshot tiap index
+    python scripts/cek_kamera.py --url URL       # tes kamera HP / stream
+    python scripts/cek_kamera.py --url URL --simpan
 
 Tutup dulu aplikasi lain yang memakai kamera (Camera, Zoom, Teams, OBS).
 """
@@ -76,9 +78,64 @@ def pindai(maks=6, simpan=False):
     return 0
 
 
+def cek_url(url, simpan=False):
+    """Tes kamera HP lewat URL stream (IP Webcam / DroidCam WiFi)."""
+    if simpan:
+        KELUARAN.mkdir(parents=True, exist_ok=True)
+
+    print(f"Membuka stream: {url}")
+    cap = cv2.VideoCapture()
+    try:
+        cap.open(url, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+        ])
+    except Exception:
+        pass
+    if not cap.isOpened():
+        cap.release()
+        cap = cv2.VideoCapture(url)
+    if not cap.isOpened():
+        print("Stream tidak bisa dibuka.")
+        print("Periksa: app IP Webcam/DroidCam sudah Start, HP dan laptop satu WiFi,")
+        print("URL benar (contoh: http://192.168.1.40:8080/video), dan HP tidak auto-lock.")
+        return 1
+
+    ok, frame = False, None
+    for _ in range(5):          # buang frame awal / tunggu stream stabil
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            break
+    if not ok or frame is None:
+        print("Stream terbuka tetapi tidak mengirim frame.")
+        cap.release()
+        return 1
+
+    lebar = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    tinggi = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    print(f"OK  {lebar}x{tinggi} @ {fps:.0f} fps")
+
+    if simpan:
+        tujuan = KELUARAN / "url.jpg"
+        cv2.imwrite(str(tujuan), frame)
+        print(f"Snapshot -> {tujuan}")
+
+    cap.release()
+    print()
+    print("Isi di .env:")
+    print("  CAMERA_MODE=real")
+    print(f"  CAMERA_URL={url}")
+    print("  CAMERA_NAMA=        (kosongkan)")
+    return 0
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--maks", type=int, default=6)
     ap.add_argument("--simpan", action="store_true")
+    ap.add_argument("--url", help="tes stream kamera HP, mis. http://IP:8080/video")
     a = ap.parse_args()
+    if a.url:
+        sys.exit(cek_url(a.url, a.simpan))
     sys.exit(pindai(a.maks, a.simpan))

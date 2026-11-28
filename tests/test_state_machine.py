@@ -31,6 +31,7 @@ def test_pintu_tertutup_dan_terkunci_memulai_timer_tenang(locker, monkeypatch):
     dipanggil = []
     monkeypatch.setattr(locker, "_mulai_analisis", lambda: dipanggil.append(1))
     locker.state = L.PAKET_MASUK
+    locker._boleh_analisis = True
     atur_sensor(locker, door="closed", lock="locked", object="present")
     locker._tangani("DOOR", {"state": "closed"})
     assert locker.state == L.MENUNGGU_TENANG
@@ -63,6 +64,59 @@ def test_tiga_penolakan_berakhir_di_tunggu_admin(locker, app):
     locker._tolak(dep, "uji")
     assert locker.state == L.TUNGGU_ADMIN
     assert locker.reject_count == locker.cfg.BATAS_TOLAK
+
+
+def test_flap_objek_tidak_mereset_hitungan_penolakan(locker, app):
+    """Sensor sempat 'empty' saat kurir menata ulang tidak boleh mereset limit.
+
+    Tanpa ini paket yang sama dianalisis ulang selamanya karena tiap flap
+    mengembalikan reject_count ke 0 sebelum BATAS_TOLAK tercapai.
+    """
+    with app.app_context():
+        dep = Deposit(captured_at=sekarang(), attempt_no=1)
+        db.session.add(dep)
+        db.session.commit()
+        dep_id = dep.id
+
+    for _ in range(locker.cfg.BATAS_TOLAK):
+        locker._tolak(db.session.get(Deposit, dep_id), "uji")
+        locker._tangani("OBJECT", {"state": "empty"})
+        locker._tangani("OBJECT", {"state": "present"})
+
+    assert locker.state == L.TUNGGU_ADMIN
+
+
+def test_tutup_pintu_setelah_ditolak_tidak_capture_ulang(locker, app):
+    """Setelah reject, tutup pintu tidak memicu capture ulang paket yang sama.
+
+    Paket baru (loker kosong lebih lama dari JEDA_PAKET_BARU_S) tetap
+    dianalisis sekali, tanpa perlu event pintu baru.
+    """
+    with app.app_context():
+        dep = Deposit(captured_at=sekarang(), attempt_no=1)
+        db.session.add(dep)
+        db.session.commit()
+        dep_id = dep.id
+
+    locker._boleh_analisis = True
+    locker._mulai_analisis()          # paket ini terpakai
+    locker._tolak(db.session.get(Deposit, dep_id), "uji")
+
+    # Flap cepat empty -> present: masih paket yang sama, jangan analisis.
+    locker._tangani("OBJECT", {"state": "empty"})
+    locker._tangani("OBJECT", {"state": "present"})
+    atur_sensor(locker, door="closed", lock="locked", object="present")
+    locker._tangani("DOOR", {"state": "closed"})
+    locker._tangani("LOCK", {"state": "locked"})
+    assert locker.state == L.PAKET_MASUK, "tidak boleh analisis ulang otomatis"
+    assert locker._tenang_sampai == 0.0
+
+    # Paket baru: loker kosong lebih lama dari JEDA_PAKET_BARU_S.
+    locker._tangani("OBJECT", {"state": "empty"})
+    locker._kosong_sejak -= locker.cfg.JEDA_PAKET_BARU_S + 1
+    locker._tangani("OBJECT", {"state": "present"})
+    locker._tick()                    # pintu sudah tertutup, tanpa event baru
+    assert locker.state == L.MENUNGGU_TENANG
 
 
 def test_auto_unlock_dibatasi_dan_naik_ke_tunggu_admin(locker):
@@ -102,6 +156,21 @@ def test_rfid_dengan_paket_membuka_pintu(locker, app):
         locker.state = L.TERSIMPAN
         locker._tangani("RFID", {"uid": warga.rfid_uid})
     assert locker.state == L.PENGAMBILAN
+    assert "UNLOCK 3000" in locker.terkirim
+
+
+def test_rfid_dengan_paket_membuka_walau_state_melenceng(locker, app):
+    from app.models import Resident
+    with app.app_context():
+        warga = Resident.query.filter_by(nomor_kamar="A1").first()
+        db.session.add(Parcel(resident_id=warga.id, tracking_number="SPXIDL1",
+                              tracking_norm="SPXIDL1", status="tersimpan",
+                              stored_at=sekarang()))
+        db.session.commit()
+        locker.state = L.IDLE_OPEN        # state tertinggal setelah reset admin
+        atur_sensor(locker, door="closed", lock="locked", object="present")
+        locker._tangani("RFID", {"uid": warga.rfid_uid})
+    assert locker.state == L.PENGAMBILAN, "paket tersimpan harus bisa diambil"
     assert "UNLOCK 3000" in locker.terkirim
 
 
@@ -211,6 +280,23 @@ def test_fail_secure_tidak_auto_unlock_saat_kosong(locker):
     assert not any(c.startswith("UNLOCK") for c in locker.terkirim)
 
 
+def test_pengambilan_selesai_saat_pintu_ditutup_tanpa_event_object(locker, app):
+    from app.models import Resident
+    with app.app_context():
+        warga = Resident.query.filter_by(nomor_kamar="A1").first()
+        p = Parcel(resident_id=warga.id, tracking_number="SPXID10",
+                   tracking_norm="SPXID10", status="tersimpan", stored_at=sekarang())
+        db.session.add(p)
+        db.session.commit()
+        locker.state = L.PENGAMBILAN
+        locker._ambil_parcel_id = p.id
+        locker._pengambilan_terbuka = True
+        atur_sensor(locker, door="closed", lock="locked", object="empty")
+        locker._tick()
+        assert locker.state == L.DIAMBIL
+        assert db.session.get(Parcel, p.id).status == "diambil"
+
+
 def test_pengambilan_batal_kembali_tersimpan(locker, app):
     from app.models import Resident
     with app.app_context():
@@ -225,6 +311,39 @@ def test_pengambilan_batal_kembali_tersimpan(locker, app):
     locker._tick()
     assert locker.state == L.TERSIMPAN
     assert "PENGAMBILAN_BATAL" in [e.type for e in Event.query.all()]
+
+def test_reset_admin_membersihkan_paket_tersimpan_saat_loker_kosong(locker, app):
+    from app.models import Resident
+    with app.app_context():
+        warga = Resident.query.filter_by(nomor_kamar="A1").first()
+        p = Parcel(resident_id=warga.id, tracking_number="SPXIDR1",
+                   tracking_norm="SPXIDR1", status="tersimpan", stored_at=sekarang())
+        db.session.add(p)
+        db.session.commit()
+        locker.state = L.TERSIMPAN
+        atur_sensor(locker, door="closed", lock="locked", object="empty")
+        assert locker.aksi_admin("reset")["ok"]
+        assert db.session.get(Parcel, p.id).status == "diambil"
+
+        # Setelah catatan bersih, tombol "Titip Paket" tidak diblokir lagi.
+        locker._tombol_terakhir = 0.0
+        locker._tangani("BUTTON", {"state": "press"})
+        assert any(c.startswith("UNLOCK") for c in locker.terkirim)
+
+
+def test_reset_admin_tidak_menyentuh_paket_saat_ada_benda(locker, app):
+    from app.models import Resident
+    with app.app_context():
+        warga = Resident.query.filter_by(nomor_kamar="A1").first()
+        p = Parcel(resident_id=warga.id, tracking_number="SPXIDR2",
+                   tracking_norm="SPXIDR2", status="tersimpan", stored_at=sekarang())
+        db.session.add(p)
+        db.session.commit()
+        locker.state = L.TERSIMPAN
+        atur_sensor(locker, door="closed", lock="locked", object="present")
+        assert locker.aksi_admin("reset")["ok"]
+        assert db.session.get(Parcel, p.id).status == "tersimpan"
+
 
 def test_buka_manual_ditolak_saat_ada_paket_fisik(locker):
     locker.state = L.IDLE_OPEN
@@ -271,3 +390,29 @@ def test_buka_paksa_gagal_tanpa_serial(locker):
     hasil = locker.aksi_admin("unlock_paksa")
     assert not hasil["ok"]
     assert not any(c.startswith("UNLOCK") for c in locker.terkirim)
+
+
+def test_auto_cal_diulang_sampai_baseline_masuk_dan_err_tercatat(locker):
+    locker.serial.terhubung = True
+    locker._sinkron_baseline = False
+    locker._cal_terakhir = 0.0
+    atur_sensor(locker, door="closed", lock="locked", object="empty", baseline=None)
+
+    locker._tick()
+    assert locker.terkirim.count("CAL") == 1
+    assert not locker._sinkron_baseline
+
+    # Kalau gagal (ERR dari firmware), event tercatat & setelah jeda bisa coba lagi.
+    locker._tangani("ERR", {"teks": "CAL tidak ada pantulan"})
+    assert Event.query.filter_by(type="FIRMWARE_ERR").count() == 1
+    locker._cal_terakhir = 0.0
+    locker._tick()
+    assert locker.terkirim.count("CAL") == 2
+
+    # Begitu baseline masuk, auto-CAL berhenti.
+    atur_sensor(locker, baseline=30.5)
+    locker._cal_terakhir = 0.0
+    locker._tick()
+    assert locker._sinkron_baseline and locker.baseline_cm == 30.5
+    locker._tick()
+    assert locker.terkirim.count("CAL") == 2
