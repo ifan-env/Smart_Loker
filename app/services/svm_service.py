@@ -4,6 +4,14 @@ Model dimuat sekali saat start (singleton). Format yang didukung:
   1. dict bundle dari `svm_epoch.py`
      {"scaler", "nystroem", "model", "kelas", "jumlah_fitur", "epoch_terbaik"}
   2. pipeline/sklearn estimator mentah (model utama SVC) — untuk kompatibilitas.
+
+Keputusan gerbang (Patch 7, 28 Nov 2026 — disamakan dengan Flask):
+  kelas = argmax predict_proba bila model mendukungnya (SVC
+  probability=True). predict() TIDAK dipakai untuk menentukan kelas,
+  karena decision_function dan probabilitas bisa beda hasil. Model yang
+  tidak punya predict_proba (mis. SGD hinge pada model epoch) memakai
+  argmax decision_function sebagai cadangan — perilakunya sama seperti
+  sebelumnya untuk model itu.
 """
 from __future__ import annotations
 
@@ -101,25 +109,42 @@ def siap():
 
 
 def _skor_per_kelas(model, X):
-    """Skor mentah per kelas (SGD hinge / SVC) sebagai dict."""
+    """Skor per kelas sebagai dict, plus sumbernya.
+
+    Diutamakan predict_proba (probabilitas, jumlah = 1) karena keputusan
+    gerbang diambil dari argmax probabilitas (Patch 7). Model yang tidak
+    punya predict_proba (mis. SGD hinge) memakai decision_function
+    sebagai cadangan — skornya margin, bukan probabilitas.
+    Mengembalikan (skor, sumber) dengan sumber "probabilitas"/"margin".
+    """
+    try:
+        proba = model.predict_proba(X)[0]
+        return ({k: float(v) for k, v in zip(_bundle["kelas"], proba)},
+                "probabilitas")
+    except (AttributeError, NotImplementedError):
+        pass
     try:
         nilai = model.decision_function(X)
     except (AttributeError, NotImplementedError):
         proba = model.predict_proba(X)[0]
-        return {k: float(v) for k, v in zip(_bundle["kelas"], proba)}
+        return ({k: float(v) for k, v in zip(_bundle["kelas"], proba)},
+                "probabilitas")
     nilai = np.atleast_2d(nilai)[0]
     if nilai.size == 1 and len(_bundle["kelas"]) == 2:
         # Biner: satu skor, tanda menentukan kelas.
         s = float(nilai[0])
-        return {_bundle["kelas"][0]: -s, _bundle["kelas"][1]: s}
-    return {k: float(v) for k, v in zip(_bundle["kelas"], nilai)}
+        return ({_bundle["kelas"][0]: -s, _bundle["kelas"][1]: s}, "margin")
+    return ({k: float(v) for k, v in zip(_bundle["kelas"], nilai)}, "margin")
 
 
 def klasifikasi(img_rgb, margin_min=None):
     """Klasifikasi satu frame PIL.Image.
 
-    Mengembalikan dict: kelas, margin, skor, ragu.
-    `ragu=True` bila selisih skor dua kelas teratas di bawah ambang.
+    Mengembalikan dict: kelas, margin, skor, ragu, sumber_skor.
+    `kelas` = argmax skor (probabilitas bila tersedia, kalau tidak
+    argmax margin decision_function). `ragu=True` bila selisih skor dua
+    kelas teratas di bawah ambang — ambang 0,30 adalah selisih
+    probabilitas bila sumbernya probabilitas.
     """
     if _bundle is None:
         raise SvmError("Model belum dimuat.")
@@ -133,18 +158,17 @@ def klasifikasi(img_rgb, margin_min=None):
     if _bundle["scaler"] is not None and _bundle["nystroem"] is not None:
         Xg = _bundle["scaler"].transform(X)
         Xg = _bundle["nystroem"].transform(Xg)
-        mentah = _bundle["model"].predict(Xg)[0]
-        skor = _skor_per_kelas(_bundle["model"], Xg)
+        skor, sumber = _skor_per_kelas(_bundle["model"], Xg)
     else:
-        mentah = _bundle["model"].predict(X)[0]
-        skor = _skor_per_kelas(_bundle["model"], X)
-    label = _ALIAS_KELAS.get(str(mentah), str(mentah))
+        skor, sumber = _skor_per_kelas(_bundle["model"], X)
 
     urut = sorted(skor.items(), key=lambda kv: kv[1], reverse=True)
+    label = urut[0][0]
     margin = float(urut[0][1] - urut[1][1]) if len(urut) > 1 else float("inf")
     return {
         "kelas": label,
         "margin": round(margin, 4),
         "skor": {k: round(v, 4) for k, v in skor.items()},
         "ragu": margin < margin_min,
+        "sumber_skor": sumber,
     }

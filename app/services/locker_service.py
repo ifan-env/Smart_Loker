@@ -450,11 +450,29 @@ class LockerService:
             "nama": resi.get("nama"), "sumber": resi.get("sumber"),
         }, foto=dep.photo_path)
 
-        if svm["kelas"] != "ada_resi":
-            self._tolak(dep, f"SVM: {svm['kelas']}")
-            return
-        if svm.get("ragu"):
-            self._tolak(dep, f"margin rendah ({svm['margin']})")
+        # Gerbang menolak, tapi nomor resi yang valid terbaca dari foto yang
+        # sama — labelnya jelas ada, gerbang yang salah (biasanya foto
+        # gelap / framing). Jangan tolak otomatis: lanjut ke pencocokan.
+        # Cocok dengan resi terdaftar = diterima; tak cocok = perlu
+        # manual (bukan ditolak + unlock). Pengaman utamanya tetap
+        # pencocokan di bawah, bukan gerbang. Tanpa nomor terbaca,
+        # perilaku lama tetap berlaku.
+        gate_lolos = svm["kelas"] == "ada_resi" and not svm.get("ragu")
+        if not gate_lolos and resi.get("resi"):
+            self._catat("GATE_DILEWATI", "warning", {
+                "deposit_id": dep.id, "svm_kelas": svm["kelas"],
+                "margin": svm["margin"], "ragu": bool(svm.get("ragu")),
+                "resi": resi.get("resi"), "sumber": resi.get("sumber"),
+            }, foto=dep.photo_path)
+            log.warning("Gerbang menolak (%s, margin %s) tapi resi %s "
+                        "terbaca (%s); lanjut ke pencocokan",
+                        svm["kelas"], svm["margin"], resi.get("resi"),
+                        resi.get("sumber"))
+        elif not gate_lolos:
+            if svm["kelas"] != "ada_resi":
+                self._tolak(dep, f"SVM: {svm['kelas']}")
+            else:
+                self._tolak(dep, f"margin rendah ({svm['margin']})")
             return
 
         parcel, resident, metode, skor = self._cocokkan(resi, dep)

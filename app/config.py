@@ -119,6 +119,9 @@ class Config:
 
     # ---------- model ----------
     MODEL_PATH = _jalur("SVM_MODEL_PATH", BASE_DIR / "models" / "model_svm_epoch.pkl")
+    # Selisih skor dua kelas teratas di bawah ini = ragu -> ditolak.
+    # Bila model punya predict_proba (SVC), selisih ini adalah selisih
+    # probabilitas; bila tidak (SGD hinge), selisih margin decision_function.
     SVM_MIN_MARGIN = _angka("SVM_MIN_MARGIN", 0.30)
     SKLEARN_DIHARAPKAN = _teks("SKLEARN_DIHARAPKAN", "1.9.1")
     JUMLAH_FITUR = 1812

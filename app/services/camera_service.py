@@ -9,7 +9,8 @@ satu kali ambil frame dibatasi tenggat (CAPTURE_DEADLINE_S, default 6 dtk)
 supaya tidak memakan jatah ANALYSIS_TIMEOUT_S; gangguan sesaat TIDAK
 langsung menutup stream (tutup hanya setelah CAPTURE_GAGAL_MAKS kali
 gagal beruntun); dan bila tidak ada frame segar, dipakai frame terakhir
-yang masih muda (<= 30 dtk) supaya deposit tetap punya foto.
+yang masih muda (CAPTURE_CACHE_MAKS_DETIK, default 5 dtk; 0 = cadangan
+mati) supaya deposit tetap punya foto.
 """
 from __future__ import annotations
 
@@ -51,6 +52,12 @@ class CameraService:
         self._deadline_s = float(getattr(cfg, "CAPTURE_DEADLINE_S", 6.0) or 6.0)
         # Berapa kali gagal total beruntun sebelum stream ditutup/dibuka ulang.
         self._gagal_maks = int(getattr(cfg, "CAPTURE_GAGAL_MAKS", 3) or 3)
+        # Umur maksimal frame cadangan (detik); 0 = cadangan mati, deposit
+        # tanpa frame segar langsung gagal (jujur, tapi tanpa foto).
+        # Default 5 dtk: cukup menutup gangguan MJPEG 1-3 dtk, tapi tidak
+        # sampai memakai momen lama (loker kosong / tangan / parcel lama).
+        _cache = getattr(cfg, "CAPTURE_CACHE_MAKS_DETIK", 5.0)
+        self._cache_maks_s = 5.0 if _cache is None else float(_cache)
 
     def sumber(self) -> str:
         """mock | url | device — dipakai UI/admin untuk menampilkan sumber kamera."""
@@ -304,7 +311,8 @@ class CameraService:
         # supaya deposit tetap punya foto dan analisis bisa jalan.
         self._gagal_beruntun += 1
         umur = time.monotonic() - self._frame_terakhir_waktu
-        if self._frame_terakhir is not None and umur <= 30:
+        if (self._frame_terakhir is not None and self._cache_maks_s > 0
+                and umur <= self._cache_maks_s):
             log.warning("Frame segar tidak terbaca (gagal beruntun %s); "
                         "memakai frame terakhir %.0f dtk lalu",
                         self._gagal_beruntun, umur)
