@@ -118,11 +118,13 @@
             <span class="dev-nama">Model SVM</span>
             <span class="dev-nilai">v{{ status.svm.epoch_terbaik or '-' }} · {{ status.svm.jumlah_fitur or '-' }} fitur</span>
           </div>
+          {# Fitur Telegram disembunyikan sementara
           <div class="dev-baris">
             <span class="dev-titik {{ 'ok' if telegram_aktif else 'neut' }}"></span>
             <span class="dev-nama">Telegram</span>
             <span class="dev-nilai">{{ 'Aktif' if telegram_aktif else 'Nonaktif' }}</span>
           </div>
+          #}
           <div class="dev-baris">
             <span class="dev-titik {{ 'warn' if status.sensor.door == 'open' else 'ok' }}"></span>
             <span class="dev-nama">Pintu &amp; kunci</span>
