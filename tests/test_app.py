@@ -33,7 +33,9 @@ def test_login_salah_ditolak(client):
     assert "salah" in r.data.decode().lower()
 
 
-def test_api_status_publik(client):
+def test_api_status_butuh_login(client, app):
+    assert client.get("/api/status").status_code == 302
+    client.post("/login", data={"kamar": "admin", "password": "admin123"})
     r = client.get("/api/status")
     assert r.status_code == 200
     data = r.get_json()
@@ -43,6 +45,10 @@ def test_api_status_publik(client):
         "TERSIMPAN", "TERSIMPAN_PERLU_MANUAL", "PENGAMBILAN", "DIAMBIL",
         "TUNGGU_ADMIN",
     }
+    assert data["data"]["batas_tolak"] >= 1
+    assert data["data"]["auto_unlock_maks"] >= 1
+    assert data["data"]["lampu_maks"] > 0
+    assert data["data"]["unlock_ms"] > 0
 
 
 def test_halaman_admin_butuh_login(client):
@@ -51,11 +57,18 @@ def test_halaman_admin_butuh_login(client):
     assert "/login" in r.headers["Location"]
 
 
-def test_admin_bisa_masuk_beranda(client):
+def test_admin_bisa_masuk_beranda(client, app):
+    from app.models import Event, db
+    with app.app_context():
+        db.session.add(Event(type="TES_DENYUT", severity="info", payload="{}"))
+        db.session.commit()
     client.post("/login", data={"kamar": "admin", "password": "admin123"})
     r = client.get("/admin")
     assert r.status_code == 200
-    assert "Beranda" in r.data.decode()
+    html = r.data.decode()
+    assert "Beranda" in html
+    assert "denyut-batang kosong" in html
+    assert '<em class="denyut-nilai">' in html
 
 
 def test_semua_halaman_admin_terbuka(client):
@@ -79,7 +92,9 @@ def test_stream_sse_tanpa_request_context(app):
     Klien TIDAK dipakai sebagai context manager (`with`), karena itu akan
     mempertahankan request context dan menyembunyikan bug current_app.
     """
+    assert app.test_client().get("/api/stream").status_code == 302
     c = app.test_client()
+    c.post("/login", data={"kamar": "admin", "password": "admin123"})
     r = c.get("/api/stream", buffered=False)
     assert r.status_code == 200
     assert r.mimetype == "text/event-stream"

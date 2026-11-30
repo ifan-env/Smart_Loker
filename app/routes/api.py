@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import logging
 import queue
+from datetime import timedelta
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from ..auth import admin_required, login_required, pengguna
-from ..models import Deposit, Event, Parcel, PickupCode, Resident, db
+from ..models import (Deposit, Event, Parcel, PickupCode, Resident, db,
+                      sekarang)
 from ..services import matcher
 
 bp_api = Blueprint("api", __name__, url_prefix="/api")
@@ -31,11 +33,13 @@ def _gagal(pesan, kode=400):
 
 # ---------------------------------------------------------------- publik
 @bp_api.get("/status")
+@admin_required
 def status():
     return _ok(_locker().status())
 
 
 @bp_api.get("/stream")
+@admin_required
 def stream():
     """SSE: status sensor + event. Dipakai halaman monitor admin.
 
@@ -96,10 +100,14 @@ def daftar_paket():
     resi = (isi.get("resi") or "").strip()
     if not resi or len(resi) < 6:
         return _gagal("Nomor resi wajib diisi, minimal 6 karakter.")
+    norm = matcher.normalisasi(resi)
+    if Parcel.query.filter(Parcel.tracking_norm == norm,
+                           Parcel.status.in_(("menunggu", "tersimpan"))).first():
+        return _gagal("Nomor resi itu sudah terdaftar di loker.")
     p = Parcel(
         resident_id=u.id,
         tracking_number=resi.upper(),
-        tracking_norm=matcher.normalisasi(resi),
+        tracking_norm=norm,
         status="menunggu",
     )
     db.session.add(p)
@@ -175,7 +183,9 @@ def ringkasan():
         "resident": Resident.query.count(),
         "tersimpan": Parcel.query.filter_by(status="tersimpan").count(),
         "perlu_manual": Deposit.query.filter_by(result="perlu_manual").count(),
-        "anomali": Event.query.filter(Event.severity == "warning").count(),
+        "anomali": Event.query.filter(
+            Event.severity == "warning",
+            Event.created_at >= sekarang() - timedelta(hours=24)).count(),
     })
 
 

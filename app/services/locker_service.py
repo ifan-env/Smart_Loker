@@ -489,6 +489,7 @@ class LockerService:
             return
         self.analysis_token = None
         self._analisis_sampai = 0.0
+        dep = db.session.get(Deposit, h["deposit_id"])
         if dep is None:
             self._ubah_state(IDLE_OPEN)
             return

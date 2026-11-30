@@ -121,13 +121,3 @@ class LockerState(db.Model):
     baseline_cm = db.Column(db.Float)
     analysis_token = db.Column(db.String(40))
     catatan = db.Column(db.String(255))
-
-
-def ambil_state():
-    """Ambil (atau buat) baris state tunggal."""
-    baris = db.session.get(LockerState, 1)
-    if baris is None:
-        baris = LockerState(id=1)
-        db.session.add(baris)
-        db.session.commit()
-    return baris

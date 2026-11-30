@@ -59,7 +59,7 @@ const unsigned long DOOR_GRACE_MS       = 3000;   // pintu boleh terbuka sesaat 
 const unsigned long DEBOUNCE_MS         = 50;
 const unsigned long DIST_INTERVAL_MS    = 500;
 const float DIST_REPORT_DELTA_CM        = 2.0;    // lapor jika jarak berubah >= ini
-const float OBJECT_MARGIN_CM            = 3.0;    // dianggap ada benda jika lebih dekat dari baseline - margin
+const float OBJECT_MARGIN_CM            = 1.0;    // dianggap ada benda jika lebih dekat dari baseline - margin
 const unsigned long RFID_REPEAT_MS      = 1500;   // cegah baca kartu yang sama berulang
 const unsigned long BUTTON_REPEAT_MS    = 1000;   // satu tekanan = satu event
 const unsigned long LIGHT_MAX_MS        = 120000; // lampu mati otomatis setelah 2 menit (pengaman)

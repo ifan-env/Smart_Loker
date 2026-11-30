@@ -5,6 +5,8 @@ Dengan begini alur loker tetap bisa diuji penuh sebelum bot dibuat.
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 
 import requests
 
@@ -17,6 +19,10 @@ class Notifier:
     def __init__(self, token="", chat_admin=""):
         self.token = (token or "").strip()
         self.chat_admin = (chat_admin or "").strip()
+        # Kirim di thread sendiri: requests.post tidak boleh menahan loop loker.
+        self._antre: queue.Queue = queue.Queue(maxsize=100)
+        self._pekerja = None
+        self._kunci = threading.Lock()
 
     @property
     def aktif(self):
@@ -29,6 +35,25 @@ class Notifier:
         if not self.aktif:
             log.info("[notif mock -> %s] %s", chat_id, teks.replace("\n", " | "))
             return False
+        with self._kunci:
+            if self._pekerja is None or not self._pekerja.is_alive():
+                self._pekerja = threading.Thread(
+                    target=self._loop_kirim, name="notif", daemon=True)
+                self._pekerja.start()
+        try:
+            self._antre.put_nowait((chat_id, teks))
+            return True
+        except queue.Full:
+            log.warning("Antrean notifikasi penuh, pesan dibuang")
+            return False
+
+    def _loop_kirim(self):
+        while True:
+            chat_id, teks = self._antre.get()
+            self._kirim_sekarang(chat_id, teks)
+            self._antre.task_done()
+
+    def _kirim_sekarang(self, chat_id: str, teks: str):
         try:
             r = requests.post(
                 _API.format(token=self.token),
@@ -37,11 +62,8 @@ class Notifier:
             )
             if r.status_code != 200:
                 log.warning("Telegram menolak (%s): %s", r.status_code, r.text[:200])
-                return False
-            return True
         except requests.RequestException as exc:
             log.warning("Telegram gagal: %s", exc)
-            return False
 
     # ---------- pesan siap pakai ----------
     def paket_masuk(self, resident, parcel, kode_otp=None):
