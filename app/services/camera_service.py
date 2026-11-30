@@ -58,6 +58,10 @@ class CameraService:
         # sampai memakai momen lama (loker kosong / tangan / parcel lama).
         _cache = getattr(cfg, "CAPTURE_CACHE_MAKS_DETIK", 5.0)
         self._cache_maks_s = 5.0 if _cache is None else float(_cache)
+        # Format (mjpg, lebar, tinggi) yang terakhir berhasil dibuka pada
+        # webcam USB, supaya buka-tutup tiap capture langsung memakai format
+        # yang sudah terbukti jalan tanpa mencoba 3 kombinasi dari awal.
+        self._format_berhasil = None
 
     def sumber(self) -> str:
         """mock | url | device — dipakai UI/admin untuk menampilkan sumber kamera."""
@@ -226,10 +230,18 @@ class CameraService:
 
         index, nama = self._index_kamera()
         minta = (self.cfg.CAMERA_LEBAR, self.cfg.CAMERA_TINGGI)
-        # Urutan percobaan: sesuai .env -> MJPG 640x480 -> apa adanya.
-        percobaan = [(True, *minta), (True, 640, 480), (False, None, None)]
+        # Urutan percobaan: format yang terakhir sukses -> sesuai .env -> MJPG 640x480 -> apa adanya.
+        bawaan = [(True, *minta), (True, 640, 480), (False, None, None)]
+        if self._format_berhasil and self._format_berhasil in bawaan:
+            percobaan = [self._format_berhasil] + [
+                p for p in bawaan if p != self._format_berhasil
+            ]
+        else:
+            percobaan = bawaan
         cap = None
-        for mjpg, lebar_minta, tinggi_minta in percobaan:
+        pemanasan = 2 if self._format_berhasil else 5
+        for fmt in percobaan:
+            mjpg, lebar_minta, tinggi_minta = fmt
             if batas is not None and time.monotonic() >= batas:
                 break
             cap = self._buka_perangkat(index)
@@ -238,8 +250,10 @@ class CameraService:
                 cap = None
                 continue
             ok, lebar, tinggi = self._siapkan(cap, mjpg, lebar_minta,
-                                              tinggi_minta, batas=batas)
+                                              tinggi_minta, pemanasan=pemanasan,
+                                              batas=batas)
             if ok:
+                self._format_berhasil = fmt
                 break
             cap.release()
             cap = None
@@ -259,34 +273,27 @@ class CameraService:
             log.warning("Kamera hanya memberi %sx%s, diminta %sx%s",
                         lebar, tinggi, *minta)
 
-    def _frame_real(self) -> Image.Image:
+    def _baca_frame_terbaik(self, batas) -> Image.Image | None:
         import cv2
 
-        # Satu tenggat untuk seluruh percobaan ambil frame (buka + baca):
-        # analisis hanya punya ANALYSIS_TIMEOUT_S untuk capture + SVM + OCR,
-        # jadi capture tidak boleh menggantung. read() pada stream MJPEG yang
-        # macet bisa blokir sampai 5 dtk per panggilan (backend FFMPEG kadang
-        # mengabaikan READ_TIMEOUT untuk MJPEG-over-HTTP), karena itu loop
-        # di bawah berhenti begitu tenggat tercapai, bukan setelah sejumlah
-        # percobaan tetap. Satu read() yang sedang blokir tidak bisa
-        # dipotong dari thread ini — perbaikan penuhnya thread pembaca
-        # khusus — tapi tenggat ini menjaga totalnya tetap terbatas.
-        batas = time.monotonic() + self._deadline_s
-        if self._cap is None:
+        baru_dibuka = self._cap is None
+        if baru_dibuka:
             self._buka(batas)
-        # Buang beberapa frame lama supaya yang dipakai adalah gambar terkini.
-        for _ in range(3):
-            if time.monotonic() >= batas:
-                break
-            try:
-                self._cap.grab()
-            except Exception:
-                break
+        else:
+            # Handle lama (mis. URL stream): buang buffer lama.
+            for _ in range(2):
+                if time.monotonic() >= batas:
+                    break
+                try:
+                    self._cap.grab()
+                except Exception:
+                    break
         # Ambil beberapa frame, pakai yang paling tajam (variance of Laplacian)
         # supaya blur gerak/autofokus tidak langsung merusak OCR.
         terbaik, skor_terbaik = None, -1.0
         dibaca = 0
-        while dibaca < 5 and time.monotonic() < batas:
+        target_frame = 3 if baru_dibuka else 4
+        while dibaca < target_frame and time.monotonic() < batas:
             try:
                 ok, frame = self._cap.read()
             except Exception:
@@ -298,17 +305,39 @@ class CameraService:
             skor = cv2.Laplacian(abu, cv2.CV_64F).var()
             if skor > skor_terbaik:
                 terbaik, skor_terbaik = frame, skor
-        if terbaik is not None:
-            img = Image.fromarray(cv2.cvtColor(terbaik, cv2.COLOR_BGR2RGB))
-            self._frame_terakhir = img
-            self._frame_terakhir_waktu = time.monotonic()
-            self._pakai_cache = False
-            self._gagal_beruntun = 0
-            return img
+        if terbaik is None:
+            return None
+        return Image.fromarray(cv2.cvtColor(terbaik, cv2.COLOR_BGR2RGB))
+
+    def _frame_real(self) -> Image.Image:
+        # Satu tenggat untuk seluruh percobaan ambil frame (buka + baca):
+        # analisis hanya punya ANALYSIS_TIMEOUT_S untuk capture + SVM + OCR,
+        # jadi capture tidak boleh menggantung.
+        batas = time.monotonic() + self._deadline_s
+        try:
+            img = self._baca_frame_terbaik(batas)
+            # Bila percobaan pertama gagal (mis. handle lama macet di driver
+            # DirectShow) dan waktu masih cukup, tutup lalu buka ulang sekali.
+            if img is None and time.monotonic() + 1.0 < batas:
+                self.tutup()
+                self._format_berhasil = None
+                time.sleep(0.2)
+                img = self._baca_frame_terbaik(batas)
+            if img is not None:
+                self._frame_terakhir = img
+                self._frame_terakhir_waktu = time.monotonic()
+                self._pakai_cache = False
+                self._gagal_beruntun = 0
+                return img
+        finally:
+            # Webcam USB (DirectShow) dilepas selesai tiap capture supaya
+            # driver tidak freeze pada capture berulang ke-2/ke-3.
+            if not self.url:
+                self.tutup()
+
         # Tidak ada frame segar sebelum tenggat. Stream MJPEG yang tersendat
-        # sesaat (boundary rusak, WiFi goyang, app HP dijeda sebentar) TIDAK
-        # langsung dianggap mati: pakai frame terakhir yang masih muda
-        # supaya deposit tetap punya foto dan analisis bisa jalan.
+        # sesaat TIDAK langsung dianggap mati: pakai frame terakhir yang masih
+        # muda supaya deposit tetap punya foto dan analisis bisa jalan.
         self._gagal_beruntun += 1
         umur = time.monotonic() - self._frame_terakhir_waktu
         if (self._frame_terakhir is not None and self._cache_maks_s > 0
@@ -323,9 +352,6 @@ class CameraService:
                             self._gagal_beruntun)
                 self.tutup()
             return self._frame_terakhir
-        # Benar-benar tidak ada gambar: tutup stream hanya setelah gagal
-        # beruntun, supaya satu gangguan sesaat tidak memaksa buka-ulang
-        # (buka + pemanasan) yang lebih lambat dari batas analisis.
         if self._gagal_beruntun >= self._gagal_maks:
             log.warning("Stream gagal %s kali beruntun; menutup untuk "
                         "dibuka ulang pada percobaan berikut",

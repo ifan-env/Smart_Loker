@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -26,6 +27,31 @@ from ..models import (Deposit, Event, LockerState, Parcel, PickupCode,
 from . import matcher, otp, resi_service, svm_service
 
 log = logging.getLogger(__name__)
+
+
+def _hitung_keyakinan_svm(kelas: str | None, skor_json: str | None) -> float | None:
+    """Konversi skor SVM (probabilitas atau margin) menjadi persentase keyakinan 0..100."""
+    if not kelas or not skor_json:
+        return None
+    try:
+        skor = json.loads(skor_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(skor, dict) or kelas not in skor:
+        return None
+    nilai = [float(v) for v in skor.values()]
+    if not nilai:
+        return None
+    # Jika berasal dari predict_proba, semua nilai >= 0 dan jumlahnya ~ 1.0
+    if all(v >= 0.0 for v in nilai) and abs(sum(nilai) - 1.0) <= 0.05:
+        return round(float(skor[kelas]) * 100.0, 1)
+    # Jika berasal dari decision_function (margin), pakai softmax
+    maks = max(nilai)
+    eks = {k: math.exp(float(v) - maks) for k, v in skor.items()}
+    total = sum(eks.values())
+    if total <= 0:
+        return None
+    return round((eks[kelas] / total) * 100.0, 1)
 
 # ---------- nama state ----------
 IDLE_OPEN = "IDLE_OPEN"
@@ -195,6 +221,10 @@ class LockerService:
             self._catat("DOOR", "info", p)
             if p["state"] == "closed":
                 self._pintu_terbuka_sejak = 0.0
+                if (self.state == PERLU_MANUAL
+                        and self.serial.snapshot().get("object") == "present"
+                        and Parcel.query.filter_by(status="tersimpan").first() is None):
+                    self._ubah_state(PAKET_MASUK, catatan="pintu ditutup, siap foto ulang")
                 self._mungkin_mulai_tenang()
                 if (self.state in (IDLE_OPEN, DIAMBIL)
                         and self.serial.snapshot().get("object") == "empty"):
@@ -208,6 +238,10 @@ class LockerService:
                 self._siklus_dari_kosong = (
                     self.state in (IDLE_OPEN, DIAMBIL)
                     and self.serial.snapshot().get("object") == "empty")
+                if (self.state == PERLU_MANUAL
+                        and Parcel.query.filter_by(status="tersimpan").first() is None):
+                    self._boleh_analisis = True
+                    self._ubah_state(PAKET_MASUK, catatan="pintu dibuka, siap foto ulang")
                 self._pengambilan_sampai = 0.0
                 if self.state == PENGAMBILAN:
                     self._pengambilan_terbuka = True
@@ -280,6 +314,12 @@ class LockerService:
             # batas 3 penolakan tidak pernah tercapai (analisis berulang).
             self._lampu(False)
             self._ubah_state(IDLE_OPEN, catatan="benda diambil kembali")
+        elif (self.state == PERLU_MANUAL
+              and Parcel.query.filter_by(status="tersimpan").first() is None):
+            self.reject_count = 0
+            self._boleh_analisis = True
+            self._lampu(False)
+            self._ubah_state(IDLE_OPEN, catatan="paket dikeluarkan, siap kembali")
         elif self.state == PENGAMBILAN:
             self._selesaikan_pengambilan()
 
@@ -316,23 +356,24 @@ class LockerService:
         """Tombol fisik 'Titip Paket' di luar loker.
 
         Firmware hanya melapor tekanan; keputusan buka ada di sini supaya
-        tombol tidak bisa membuka loker yang sedang berisi paket.
+        tombol tidak bisa membuka loker yang sedang berisi paket resmi
+        (`tersimpan`). Flap sensor ultrasonik (`object=present`) atau state
+        `PAKET_MASUK`/`PERLU_MANUAL` yang belum punya paket `tersimpan` tidak
+        boleh menghalangi kurir membuka pintu.
         """
         if p.get("state") != "press":
             return
         kini = _kini_monoton()
         sensor = self.serial.snapshot()
         alasan = None
-        if self.state not in (IDLE_OPEN, DIAMBIL):
+        if Parcel.query.filter_by(status="tersimpan").first() is not None:
+            alasan = "masih ada paket tersimpan"
+        elif self.state in (TERSIMPAN, PENGAMBILAN, ANALISIS):
             alasan = f"state {self.state}"
-        elif sensor.get("object") != "empty":
-            alasan = "ada benda di dalam"
         elif sensor.get("door") != "closed":
             alasan = "pintu sudah terbuka"
         elif kini - self._tombol_terakhir < self.cfg.TOMBOL_JEDA_S:
             alasan = "terlalu cepat"
-        elif Parcel.query.filter_by(status="tersimpan").first() is not None:
-            alasan = "masih ada paket tersimpan"
         if alasan:
             self._catat("TOMBOL_DITOLAK", "info", {"alasan": alasan})
             self._mulai_kedip(2)
@@ -340,6 +381,20 @@ class LockerService:
         self._tombol_terakhir = kini
         self.reject_count = 0        # siklus titip baru, hitungan lama selesai
         self._boleh_analisis = True
+        self._siklus_dari_kosong = True
+        self._tenang_sampai = 0.0
+        # Bila paket sudah di dalam (atau sensor flap present) dan tombol ditekan
+        # saat pintu tertutup, pastikan state di PAKET_MASUK; kalau pintu
+        # dibuka kurir lalu ditutup lagi, analisis langsung jalan. Kalau kurir
+        # tidak jadi membuka pintu tapi paket sudah ada di dalam, mulai tenang.
+        if sensor.get("object") == "present":
+            self._ubah_state(PAKET_MASUK, catatan="siap dianalisis lewat tombol")
+        elif self.state not in (IDLE_OPEN, DIAMBIL):
+            self._ubah_state(IDLE_OPEN, catatan="dibuka lewat tombol titip")
+        # Tahan timer tenang selama pintu baru di-unlock oleh tombol: tunggu
+        # kurir membuka lalu menutup pintu dulu, supaya pintu yang belum sempat
+        # ditarik kurir tidak langsung dianggap "sudah ditutup" dan memotret.
+        self._pintu_terbuka_sejak = kini
         self._lampu(True)
         self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
         self._catat("TOMBOL_TITIP", "info", {})
@@ -385,8 +440,18 @@ class LockerService:
         try:
             img = self.camera.ambil()
             foto = self._simpan_foto(img, deposit_id)
+            t0 = time.perf_counter()
             svm = svm_service.klasifikasi(img)
+            t1 = time.perf_counter()
             baca = resi_service.baca(img)
+            t2 = time.perf_counter()
+            log.info(
+                "Latensi analisis deposit #%s: SVM=%.1f ms, Barcode/OCR=%.1f ms, total=%.1f ms",
+                deposit_id,
+                (t1 - t0) * 1000,
+                (t2 - t1) * 1000,
+                (t2 - t0) * 1000,
+            )
 
             hint = self.serial.hint()
             if hint:      # mode simulasi: kelas & resi ditentukan skenario
@@ -416,8 +481,11 @@ class LockerService:
             return None
 
     def _tangani_hasil(self, h):
+        dep = db.session.get(Deposit, h["deposit_id"])
+        if dep is not None and h.get("foto") and not dep.photo_path:
+            dep.photo_path = h["foto"]
         if h["token"] != self.analysis_token:
-            log.info("Hasil analisis kedaluwarsa, dibuang")
+            log.info("Hasil analisis kedaluwarsa, dibuang (foto tetap disimpan)")
             return
         self.analysis_token = None
         self._analisis_sampai = 0.0
@@ -432,6 +500,10 @@ class LockerService:
             db.session.commit()
             self._ke_admin("Analisis gambar gagal", {
                 "deposit_id": dep.id, "error": h["error"]})
+            self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
+            self._mulai_kedip(3)
+            self._boleh_analisis = True
+            self._pintu_terbuka_sejak = _kini_monoton()
             self._ubah_state(PERLU_MANUAL,
                              catatan=f"deposit #{dep.id} gagal dianalisis")
             return
@@ -551,7 +623,12 @@ class LockerService:
 
         self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
         self._mulai_kedip(4)
-        # Paket masih di dalam: tunggu pintu ditutup lagi untuk siklus baru.
+        # Solenoid dibuka supaya kurir bisa membetulkan posisi resi lalu
+        # menutup pintu lagi untuk difoto ulang (sampai BATAS_TOLAK).
+        # _pintu_terbuka_sejak diset agar _tick() tidak langsung memotret
+        # sebelum pintu benar-benar dibuka lalu ditutup lagi oleh kurir.
+        self._boleh_analisis = True
+        self._pintu_terbuka_sejak = _kini_monoton()
         self._ubah_state(PAKET_MASUK, catatan=f"ditolak: {alasan}")
 
     def _mulai_kedip(self, jumlah: int):
@@ -812,9 +889,17 @@ class LockerService:
             return
 
         if self.state == ANALISIS and kini > self._analisis_sampai:
+            if self.deposit_id:
+                dep = db.session.get(Deposit, self.deposit_id)
+                if dep is not None and dep.result is None:
+                    dep.result = "perlu_manual"
             self.analysis_token = None
             self._analisis_sampai = 0.0
             self._ke_admin("Analisis melewati batas waktu", {"state": self.state})
+            self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
+            self._mulai_kedip(3)
+            self._boleh_analisis = True
+            self._pintu_terbuka_sejak = kini
             self._ubah_state(PERLU_MANUAL, catatan="analisis melewati batas waktu")
             return
 
@@ -1033,7 +1118,10 @@ class LockerService:
                 "waktu": dep.captured_at.isoformat() if dep.captured_at else None,
                 "kelas": dep.svm_kelas,
                 "margin": dep.svm_margin,
+                "keyakinan": _hitung_keyakinan_svm(dep.svm_kelas, dep.svm_skor),
                 "ambang": self.cfg.SVM_MIN_MARGIN,
+                "ragu": (dep.svm_margin is not None
+                         and dep.svm_margin < self.cfg.SVM_MIN_MARGIN),
                 "resi": dep.ocr_resi,
                 "nama": dep.ocr_nama,
                 "metode": dep.match_method,

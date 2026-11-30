@@ -68,6 +68,46 @@ def tambah_paket():
                            Parcel.status.in_(("menunggu", "tersimpan"))).first():
         flash("Nomor resi itu sudah terdaftar di loker.", "error")
         return redirect(url_for("web.daftar"))
+
+    from ..models import LockerState
+    terhubung = False
+
+    klaim = Parcel.query.filter_by(
+        tracking_norm=norm, resident_id=None, status="perlu_manual"
+    ).first()
+    if klaim is not None:
+        klaim.resident_id = u.id
+        klaim.status = "tersimpan"
+        terhubung = True
+    else:
+        kandidat_dep = (
+            Deposit.query.filter_by(hasil="perlu_manual", parcel_id=None)
+            .order_by(Deposit.id.desc())
+            .all()
+        )
+        for dep in kandidat_dep:
+            if dep.ocr_resi and matcher.resi_cocok(dep.ocr_resi, resi)[0]:
+                paket_baru = Parcel(
+                    resident_id=u.id,
+                    tracking_number=resi.upper(),
+                    tracking_norm=norm,
+                    status="tersimpan",
+                    deposited_at=dep.created_at,
+                )
+                db.session.add(paket_baru)
+                db.session.flush()
+                dep.parcel_id = paket_baru.id
+                terhubung = True
+                break
+
+    if terhubung:
+        st = db.session.get(LockerState, 1)
+        if st and st.state == "TERSIMPAN_PERLU_MANUAL":
+            st.state = "TERSIMPAN"
+        db.session.commit()
+        flash("Resi cocok dengan paket di loker! Paket siap diambil dengan RFID.", "ok")
+        return redirect(url_for("web.dashboard"))
+
     db.session.add(Parcel(resident_id=u.id, tracking_number=resi.upper(),
                           tracking_norm=norm,
                           status="menunggu"))
@@ -87,6 +127,28 @@ def detail(pid):
     deposit = (Deposit.query.filter_by(parcel_id=parcel.id)
                .order_by(Deposit.id.desc()).first())
     return render_template("penghuni/detail.html", parcel=parcel, deposit=deposit)
+
+
+@bp_web.post("/penghuni/paket/<int:pid>/hapus")
+@login_required
+def hapus_paket(pid):
+    from ..models import PickupCode
+
+    u = pengguna()
+    parcel = db.session.get(Parcel, pid)
+    if parcel is None or (parcel.resident_id != u.id and not u.admin):
+        flash("Paket tidak ditemukan.", "error")
+        return redirect(url_for("web.dashboard"))
+    if parcel.status == "tersimpan":
+        flash("Paket yang masih tersimpan di loker tidak bisa dihapus.", "error")
+        return redirect(url_for("web.detail", pid=pid))
+
+    Deposit.query.filter_by(parcel_id=parcel.id).update({"parcel_id": None})
+    PickupCode.query.filter_by(parcel_id=parcel.id).delete()
+    db.session.delete(parcel)
+    db.session.commit()
+    flash("Paket dihapus dari riwayat.", "ok")
+    return redirect(url_for("web.dashboard"))
 
 
 @bp_web.route("/ambil", methods=["GET", "POST"])
