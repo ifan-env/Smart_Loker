@@ -56,63 +56,14 @@ def daftar():
 @bp_web.post("/penghuni/paket")
 @login_required
 def tambah_paket():
-    from ..services import matcher
-
     u = pengguna()
-    resi = (request.form.get("resi") or "").strip()
-    if len(resi) < 6:
-        flash("Nomor resi minimal 6 karakter.", "error")
+    hasil = current_app.extensions["locker"].daftar_resi(
+        u.id, request.form.get("resi") or ""
+    )
+    if not hasil["ok"]:
+        flash(hasil["error"], "error")
         return redirect(url_for("web.daftar"))
-    norm = matcher.normalisasi(resi)
-    if Parcel.query.filter(Parcel.tracking_norm == norm,
-                           Parcel.status.in_(("menunggu", "tersimpan"))).first():
-        flash("Nomor resi itu sudah terdaftar di loker.", "error")
-        return redirect(url_for("web.daftar"))
-
-    from ..models import LockerState
-    terhubung = False
-
-    klaim = Parcel.query.filter_by(
-        tracking_norm=norm, resident_id=None, status="perlu_manual"
-    ).first()
-    if klaim is not None:
-        klaim.resident_id = u.id
-        klaim.status = "tersimpan"
-        terhubung = True
-    else:
-        kandidat_dep = (
-            Deposit.query.filter_by(hasil="perlu_manual", parcel_id=None)
-            .order_by(Deposit.id.desc())
-            .all()
-        )
-        for dep in kandidat_dep:
-            if dep.ocr_resi and matcher.resi_cocok(dep.ocr_resi, resi)[0]:
-                paket_baru = Parcel(
-                    resident_id=u.id,
-                    tracking_number=resi.upper(),
-                    tracking_norm=norm,
-                    status="tersimpan",
-                    deposited_at=dep.created_at,
-                )
-                db.session.add(paket_baru)
-                db.session.flush()
-                dep.parcel_id = paket_baru.id
-                terhubung = True
-                break
-
-    if terhubung:
-        st = db.session.get(LockerState, 1)
-        if st and st.state == "TERSIMPAN_PERLU_MANUAL":
-            st.state = "TERSIMPAN"
-        db.session.commit()
-        flash("Resi cocok dengan paket di loker! Paket siap diambil dengan RFID.", "ok")
-        return redirect(url_for("web.dashboard"))
-
-    db.session.add(Parcel(resident_id=u.id, tracking_number=resi.upper(),
-                          tracking_norm=norm,
-                          status="menunggu"))
-    db.session.commit()
-    flash("Resi didaftarkan. Paket akan dikenali otomatis saat tiba.", "ok")
+    flash(hasil["pesan"], "ok")
     return redirect(url_for("web.dashboard"))
 
 
@@ -154,6 +105,7 @@ def hapus_paket(pid):
 @bp_web.route("/ambil", methods=["GET", "POST"])
 @login_required
 def ambil():
+    u = pengguna()
     hasil = None
     pesan = None
     if request.method == "POST":
@@ -161,9 +113,15 @@ def ambil():
         if not kode:
             kode = "".join((request.form.get(f"d{i}") or "") for i in range(1, 7))
         ok, pesan = current_app.extensions["locker"].verifikasi_otp(
-            kode, pengguna().id)
+            kode, u.id)
         hasil = "ok" if ok else "err"
-    return render_template("penghuni/ambil.html", hasil=hasil, pesan=pesan)
+    status_ambil = current_app.extensions["locker"].status_ambil_penghuni(u.id)
+    return render_template(
+        "penghuni/ambil.html",
+        hasil=hasil,
+        pesan=pesan,
+        status_ambil=status_ambil,
+    )
 
 
 @bp_web.get("/uploads/<path:nama>")

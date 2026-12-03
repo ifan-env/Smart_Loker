@@ -196,7 +196,7 @@ class Config:
     # Jeda sebelum foto diambil: paket diam + tangan keluar dari pandangan kamera.
     TENANG_MS = _angka("TENANG_MS", 4000, int)
     BATAS_TOLAK = _angka("BATAS_TOLAK", 3, int)
-    ANALYSIS_TIMEOUT_S = _angka("ANALYSIS_TIMEOUT_S", 12, int)
+    ANALYSIS_TIMEOUT_S = _angka("ANALYSIS_TIMEOUT_S", 25, int)
     PINTU_TERBUKA_MAKS_S = _angka("PINTU_TERBUKA_MAKS_S", 120, int)
     AUTO_UNLOCK_MAKS_PER_JAM = _angka("AUTO_UNLOCK_MAKS_PER_JAM", 3, int)
     AUTO_UNLOCK_JEDA_S = _angka("AUTO_UNLOCK_JEDA_S", 10, int)
@@ -219,5 +219,6 @@ class Config:
     TELEGRAM_CHAT_ADMIN = _teks("TELEGRAM_CHAT_ADMIN", "")
 
     # ---------- lain ----------
+    TEMPLATES_AUTO_RELOAD = True
     TESTING = False
     START_SERVICES = True      # dimatikan saat unit test
