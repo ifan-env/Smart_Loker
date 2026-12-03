@@ -43,6 +43,25 @@
 {% if parcel.status == 'tersimpan' %}
 <div style="margin-top:20px">
   <a class="tombol gelap penuh" href="{{ url_for('web.ambil') }}">Ambil paket ini</a>
+  <p class="petunjuk pusat" style="margin-top:12px">
+    Paket yang masih tersimpan di loker tidak bisa dihapus.
+    Ambil dulu paketnya, atau minta admin yang menghapusnya.
+  </p>
+</div>
+{% else %}
+{# Hapus hanya dari halaman detail, bukan dari daftar di /penghuni:
+   daftar adalah tautan <a> menyeluruh, jadi tombol di sana gampang
+   tertekan tidak sengaja. Di sini pengguna sudah melihat resi, status,
+   dan foto buktinya dulu sebelum menghapus. #}
+<div style="margin-top:20px">
+  <form method="post" action="{{ url_for('web.hapus_paket', pid=parcel.id) }}"
+        onsubmit="return confirm('Hapus paket ini dari riwayat? Tindakan ini tidak bisa dibatalkan.')">
+    <button class="tombol bahaya penuh" type="submit">Hapus paket ini</button>
+  </form>
+  <p class="petunjuk pusat" style="margin-top:12px">
+    Menghapus hanya menghilangkan paket dari riwayat Anda.
+    Foto bukti dan catatan deposit tetap tersimpan untuk admin.
+  </p>
 </div>
 {% endif %}
 {% endblock %}
