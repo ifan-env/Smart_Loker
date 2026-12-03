@@ -29,7 +29,7 @@
         <th style="padding-left:20px">Penghuni</th>
         <th>Kamar</th>
         <th>RFID</th>
-        <th>Telegram</th>
+        {# <th>Telegram</th> #}
         <th>Paket</th>
         <th>Peran</th>
         <th style="text-align:right;padding-right:20px">Aksi</th>
@@ -49,11 +49,13 @@
           </td>
           <td>{{ w.nomor_kamar }}</td>
           <td class="mono">{{ w.rfid_uid or '—' }}</td>
+          {#
           <td>
             <span class="pill {{ 'ok' if w.telegram_chat_id else 'neut' }}">
               {{ 'Terhubung' if w.telegram_chat_id else 'Belum' }}
             </span>
           </td>
+          #}
           <td>{{ w.parcels|selectattr('status', 'equalto', 'tersimpan')|list|length }}</td>
           <td><span class="pill {{ 'info' if w.admin else 'neut' }}">{{ w.role }}</span></td>
           <td style="text-align:right;padding-right:20px;white-space:nowrap">
@@ -103,6 +105,7 @@
         <input class="input" value="Tidak diubah di sini" disabled></div>
     {% endif %}
 
+    {# Fitur Telegram disembunyikan sementara
     <div>
       <label class="label" for="telegram_chat_id">Telegram chat ID</label>
       <input class="input mono" id="telegram_chat_id" name="telegram_chat_id"
@@ -110,6 +113,7 @@
              placeholder="mis. 123456789">
       <p class="petunjuk">Kosongkan kalau tidak memakai Telegram (OTP hanya di log).</p>
     </div>
+    #}
 
     <div>
       <label class="label" for="rfid_uid">Kartu RFID</label>

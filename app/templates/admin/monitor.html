@@ -185,12 +185,11 @@
       <div class="margin">
         <div class="margin-trek">
           <div class="margin-isi" id="margin-isi"></div>
-          <div class="margin-ambang" id="margin-ambang"></div>
         </div>
         <div class="margin-skala">
-          <span>0</span>
-          <span>ambang <b id="v-ambang">—</b></span>
-          <span>5</span>
+          <span>0%</span>
+          <span>margin <b id="v-margin-info">—</b> · ambang <b id="v-ambang">—</b></span>
+          <span>100%</span>
         </div>
       </div>
 
@@ -244,12 +243,14 @@
     <div><div class="judul">Sensor jarak</div>
       <div class="ket" id="v-object">—</div></div>
   </div>
+  {# Fitur Telegram disembunyikan sementara
   <div class="item kanan">
     <span class="ikon">✈</span>
     <div><div class="judul">Telegram</div>
       <div class="ket">{{ 'Aktif' if telegram_aktif else 'Nonaktif' }}</div></div>
     <span class="titik-status {{ 'ok' if telegram_aktif else 'mati' }}"></span>
   </div>
+  #}
 </div>
 {% endblock %}
 
@@ -346,18 +347,20 @@ function gambarAnalisis(a) {
     pill(el('pill-hasil'), '—', '');
     pill(el('pill-kelas'), 'Belum ada', 'neut');
     el('v-margin').textContent = '—';
+    el('v-margin-info').textContent = '—';
     el('v-waktu-analisis').textContent = 'Belum ada analisis';
     el('margin-isi').style.width = '0%';
     ['v-resi', 'v-nama', 'v-metode'].forEach(id => el(id).textContent = '—');
     return;
   }
   const margin = Number(a.margin || 0);
-  const ragu = a.margin !== null && a.margin < a.ambang;
+  const keyakinan = a.keyakinan !== null && a.keyakinan !== undefined ? Number(a.keyakinan) : null;
+  const ragu = a.ragu !== undefined ? Boolean(a.ragu) : (a.margin !== null && a.margin < a.ambang);
   pill(el('pill-kelas'), KELAS[a.kelas] || a.kelas || '—', PILL_KELAS[a.kelas] || 'neut');
-  el('v-margin').textContent = a.margin === null ? '—' : margin.toFixed(2);
-  el('margin-isi').style.width = Math.min(100, margin / SVM_MAKS_SKALA * 100) + '%';
-  el('margin-isi').className = 'margin-isi ' + (ragu ? 'warn' : margin >= a.ambang ? 'ok' : 'mati');
-  el('margin-ambang').style.left = Math.min(100, a.ambang / SVM_MAKS_SKALA * 100) + '%';
+  el('v-margin').textContent = keyakinan === null ? '—' : keyakinan.toFixed(1) + '%';
+  el('margin-isi').style.width = keyakinan === null ? '0%' : Math.min(100, Math.max(0, keyakinan)) + '%';
+  el('margin-isi').className = 'margin-isi ' + (ragu ? 'warn' : keyakinan !== null ? 'ok' : 'mati');
+  el('v-margin-info').textContent = a.margin === null ? '—' : margin.toFixed(2);
   el('v-ambang').textContent = Number(a.ambang).toFixed(2);
   el('v-waktu-analisis').textContent = `Deposit #${a.id} · ${waktu(a.waktu)}`;
   pill(el('pill-hasil'), HASIL[a.hasil] || 'Berjalan', PILL_HASIL[a.hasil] || 'info');
