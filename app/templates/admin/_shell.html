@@ -30,7 +30,7 @@
         ('admin.beranda',  'beranda',  'Beranda'),
         ('admin.monitor',  'monitor',  'Monitor'),
         ('admin.kamar',    'penghuni', 'Penghuni'),
-        ('admin.simulasi', 'simulasi', 'Simulasi'),
+      ] + ([('admin.simulasi', 'simulasi', 'Simulasi')] if mode_mock else []) + [
         ('admin.events',   'log',      'Log'),
       ] %}
       {% for endpoint, ikon_nama, label in menu %}
