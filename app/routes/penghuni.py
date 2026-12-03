@@ -58,17 +58,12 @@ def daftar():
 @bp_web.post("/penghuni/paket")
 @login_required
 def tambah_paket():
-    from ..services import matcher
-
     u = pengguna()
-    resi = (request.form.get("resi") or "").strip()
-    if len(resi) < 6:
-        flash("Nomor resi minimal 6 karakter.", "error")
-        return redirect(url_for("web.daftar"))
-    norm = matcher.normalisasi(resi)
-    if Parcel.query.filter(Parcel.tracking_norm == norm,
-                           Parcel.status.in_(("menunggu", "tersimpan"))).first():
-        flash("Nomor resi itu sudah terdaftar di loker.", "error")
+    hasil = current_app.extensions["locker"].daftar_resi(
+        u.id, request.form.get("resi") or ""
+    )
+    if not hasil["ok"]:
+        flash(hasil["error"], "error")
         return redirect(url_for("web.daftar"))
 
     from ..models import LockerState
@@ -184,6 +179,7 @@ def hapus_paket(pid):
 @bp_web.route("/ambil", methods=["GET", "POST"])
 @login_required
 def ambil():
+    u = pengguna()
     hasil = None
     pesan = None
     if request.method == "POST":
@@ -191,9 +187,15 @@ def ambil():
         if not kode:
             kode = "".join((request.form.get(f"d{i}") or "") for i in range(1, 7))
         ok, pesan = current_app.extensions["locker"].verifikasi_otp(
-            kode, pengguna().id)
+            kode, u.id)
         hasil = "ok" if ok else "err"
-    return render_template("penghuni/ambil.html", hasil=hasil, pesan=pesan)
+    status_ambil = current_app.extensions["locker"].status_ambil_penghuni(u.id)
+    return render_template(
+        "penghuni/ambil.html",
+        hasil=hasil,
+        pesan=pesan,
+        status_ambil=status_ambil,
+    )
 
 
 @bp_web.get("/uploads/<path:nama>")
