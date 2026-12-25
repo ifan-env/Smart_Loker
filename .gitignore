@@ -10,3 +10,20 @@ __pycache__/
 tests/frames/cek/
 vision/__pycache__/
 Arduino/locker_firmware_mqtt/config.h
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE & local agent configs
+.vscode/
+.idea/
+.claude/
+
+# Virtual environments
+venv/
+.venv/
+
+# Backup files
+*.bak

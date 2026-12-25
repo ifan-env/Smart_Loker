@@ -1,13 +1,48 @@
-# Smart Parcel Locker — Web & Backend (Flask)
+# Smart Locker — Loker Paket Pintar Otomatis (IoT + SVM + Flask)
 
-Loker paket pintar: kurir memasukkan paket dan menutup pintu, sistem yang
-mendeteksi, memotret, mengklasifikasi (SVM), mengenali penerima (barcode/OCR),
-lalu mengirim notifikasi. Penghuni mengambil dengan RFID atau OTP.
+> Titip paket tanpa ribet — otomatis dari scan resi AI sampai buka kunci RFID.
+
+![Tech Stack](https://img.shields.io/badge/Stack-Python%20Flask%20%7C%20OpenCV%20%2B%20SVM%20%7C%20ESP32%20MQTT-blue)
+![Status](https://img.shields.io/badge/Status-Prototipe%20Lokal%20Kampus-lightgrey)
+
+## Ringkasan & Permasalahan
+
+> **Pameran Resmi:** **TIF Exhibition Semester Ganjil 2026/2027** — Program Studi Teknik Informatika, Jurusan Teknologi Informasi, Politeknik Negeri Jember.
+
+**Smart Locker** adalah loker penyimpanan paket otomatis berbasis **IoT** dan **machine learning** yang dirancang untuk menggantikan sistem kunci manual yang rentan hilang, dibobol, maupun salah serah terima. Sistem ini memantau status loker secara real-time sekaligus memastikan hanya paket dengan resi sah yang dapat disimpan melalui mekanisme validasi ganda:
+
+- **Perangkat Keras (ESP32):** Panel luar (push button penitipan, RFID reader MFRC522, LCD 16×2 I2C), rangka pintu (solenoid door lock 12V + relay/MOSFET, reed switch), dan ruang dalam (ultrasonik HC-SR04, LED COB 12V, webcam atas).
+- **Klasifikasi AI & OCR:** Model **Support Vector Machine (SVM) kernel RBF (`C=5`, 1.812 fitur)** mengklasifikasikan citra paket ke dalam 3 kelas (`ada_resi`, `bukan_resi`, dan `tidak_ada_resi`), dipadukan dengan barcode/QR (`zxing-cpp` / `pyzbar`) dan OCR untuk mencocokkan nomor resi.
+- **Alur Kurir & Penghuni:** Kurir menekan tombol, memasukkan paket, dan menutup pintu untuk memicu pemotretan + analisis SVM/OCR otomatis. Penghuni mendaftarkan nomor resi melalui website lalu mengambil paket menggunakan kartu RFID terdaftar atau kode OTP sekali pakai.
+
+## Arsitektur Sistem
+
+```mermaid
+flowchart LR
+    ESP32[ESP32 Hardware: RFID, HC-SR04, Reed, Solenoid, LCD, LED] <-->|MQTT JSON QoS 1| Broker[Broker Mosquitto]
+    Broker <-->|paho-mqtt| Flask[Backend Python Flask + State Machine]
+    Flask --> AI[OpenCV + SVM RBF + Barcode/OCR]
+    Flask --> DB[(SQLite DB)]
+    Flask -->|SSE Real-Time| Web[Dashboard Admin & Penghuni]
+```
+
+## Demo & Visual
+
+> **Status:** **Prototipe lokal kampus** (tidak menggunakan server publik permanen). Aplikasi dapat dijalankan penuh secara lokal dalam mode simulasi (`mock`) tanpa perangkat keras.
+
+- **Halaman Pameran Resmi:** [TIF Exhibition JTI Polije — Smart Locker](https://pameran-jti.polije.ac.id/product/882/smart-locker-loker-cerdas-otomatis-menggunakan-algoritma-svm-yang-terintegrasi-dengan-website)
+- **Video Demo (YouTube):** [Tonton Demo Smart Locker](https://www.youtube.com/watch?v=lSxTRFJe9II)
+- **Tangkapan Layar & Poster:**
+
+| Dashboard Monitor Loker (Real-Time) | Poster Pameran Resmi |
+| :---: | :---: |
+| ![Dashboard Monitor Loker Real-Time](docs/screenshots/monitor-loker.jpg) | ![Poster Pameran Resmi](docs/screenshots/poster.jpg) |
 
 ## Menjalankan
 
 ```powershell
-cd "D:\Sekolah\tugas\kuliah\Sems 5\Project\Smart_Loker"
+git clone https://github.com/ifan-env/Smart_Loker.git
+cd Smart_Loker
 pip install -r requirements.txt      # sekali saja
 copy .env.example .env               # lalu sesuaikan
 python run.py
@@ -36,7 +71,7 @@ lewati bagian ini dan langsung ke **Isi firmware ESP32**.
 
    ```powershell
    & "C:\Program Files\mosquitto\mosquitto.exe" `
-     -c "D:\Sekolah\tugas\kuliah\Sems 5\Project\Smart_Loker\scripts\mosquitto.example.conf" -v
+     -c ".\scripts\mosquitto.example.conf" -v
    ```
 
    Baris penting di konfigurasi itu: `listener 1883 0.0.0.0` (agar ESP32 bisa
@@ -304,3 +339,13 @@ Firmware yang dipakai:
 - Serial (cadangan): `Arduino/locker_firmware2/locker_firmware2.ino`
 
 Keduanya mendukung lampu dan tombol "Titip Paket" di GPIO 4.
+
+## Keterbatasan & Rencana Pengembangan
+
+Repositori ini dipertahankan sebagai dokumentasi **prototipe lokal kampus**. Beberapa keterbatasan teknis yang teridentifikasi:
+
+1. **File Layanan Monolitik:** `app/services/locker_service.py` (1.212 baris) dan `app/services/mqtt_service.py` (627 baris) menggabungkan banyak tanggung jawab. **Rencana Pengembangan:** Pecah menjadi modul handler per domain (state transition, hardware command adapter, dan audit logging).
+2. **Keamanan Default untuk Demo LAN:** Akun seed awal (`admin/admin123`, `A1/budi123`, `A2/siti123` di `app/__init__.py`) dan contoh broker Mosquitto (`allow_anonymous true`) hanya cocok untuk jaringan lokal terkendali. **Rencana Pengembangan:** Wajibkan kredensial acak dari environment, aktifkan `password_file` / ACL per topik + TLS pada Mosquitto, serta ganti topik MQTT dengan namespace non-NIM.
+3. **Skalabilitas SQLite, Dev Server & SSE:** Aplikasi berjalan di atas SQLite single-writer dan Flask dev server. **Rencana Pengembangan:** Migrasi ke PostgreSQL dan jalankan di belakang WSGI/ASGI produksi (Gunicorn/Waitress) dengan message queue terpisah untuk beban banyak loker.
+4. **Sensitivitas Versi Model Pickle (`scikit-learn==1.9.1`):** Model SVM (`models/model_svm_resi.pkl` — 6,09 MB) terikat pada versi `scikit-learn` saat pelatihan. **Rencana Pengembangan:** Ekspor model ke format lintas versi seperti ONNX atau dokumentasikan skrip training/evaluasi reproduksibel secara lengkap.
+5. **File Backup & Kebersihan Aset:** Beberapa file backup (`*.bak`) masih tersimpan di riwayat repositori dan foto sampel resi di `tests/frames/ada_resi/` perlu dipastikan bebas dari data pribadi nyata sebelum repositori dibuka penuh ke publik.

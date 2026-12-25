@@ -17,3 +17,6 @@ scikit-learn==1.9.1
 joblib>=1.3
 pytesseract>=0.3.10
 pytest>=8.0
+pyzbar>=0.1.9        # cadangan decoder barcode/QR (app/services/resi_service.py)
+matplotlib>=3.8      # plot evaluasi/training SVM (vision/svm_epoch.py)
+python-pptx>=0.6.23  # generator slide presentasi (scripts/buat_ppt_svm.py)
