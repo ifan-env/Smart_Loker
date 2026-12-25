@@ -34,6 +34,31 @@ def test_perintah_tak_dikenal_diteruskan_mentah():
     assert susun_perintah("FOO BAR") == {"cmd": "raw", "line": "FOO BAR"}
 
 
+def test_perintah_lcd_menjaga_kapitalisasi_dan_batas_16():
+    from app.services.mqtt_service import _PerangkatMock
+
+    assert susun_perintah("LCD Loker: ADA PAKET|Ambil: RFID/OTP") == {
+        "cmd": "lcd",
+        "line1": "Loker: ADA PAKET",
+        "line2": "Ambil: RFID/OTP",
+    }
+    assert susun_perintah("lcd Baris Satu Lebih Panjang|Baris Dua Panjang Sekali") == {
+        "cmd": "lcd",
+        "line1": "Baris Satu Lebih",
+        "line2": "Baris Dua Panjan",
+    }
+    assert susun_perintah("LCD Hanya Satu Baris") == {
+        "cmd": "lcd",
+        "line1": "Hanya Satu Baris",
+        "line2": "",
+    }
+
+    alat = _PerangkatMock(terbit=lambda *a: None)
+    alat.tulis({"cmd": "lcd", "line1": "Loker: ADA PAKET", "line2": "Ambil: RFID/OTP"})
+    assert alat.lcd == ("Loker: ADA PAKET", "Ambil: RFID/OTP")
+    assert all(data.get("type") != "err" for _, data in alat.poll())
+
+
 # ------------------------------------------------------------ event
 def test_event_json_jadi_jenis_internal():
     assert urai_event({"type": "door", "state": "CLOSED"}) == (
@@ -176,7 +201,7 @@ def test_mqtt_url_skema_salah_ditolak():
 
 # ------------------------------------------------------------ TLS / WebSocket
 class _CfgUji:
-    MQTT_TOPIC_PREFIX = "E41241494/smartlocker"
+    MQTT_TOPIC_PREFIX = "smartlocker"
     MQTT_DEVICE_ID = "locker01"
     MQTT_QOS = 1
     MQTT_KEEPALIVE = 30

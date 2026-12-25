@@ -27,6 +27,20 @@ def test_resi_tidak_cocok_jika_beda_jauh():
     assert not ok
 
 
+def test_resi_cocok_ocr_menolak_dua_karakter_beda_meski_panjang():
+    assert not matcher.resi_cocok("JY2045993467", "JY2045993439", jarak_maks=1)[0]
+    assert not matcher.resi_cocok("SPXID06889509307A", "SPXID068895093099", jarak_maks=1)[0]
+
+
+def test_resi_cocok_ketat_wajib_persis():
+    ok, skor = matcher.resi_cocok("jy-2045993467", "JY2045993467", ketat=True)
+    assert ok and skor == 100.0
+    assert not matcher.resi_cocok("JY2045993467", "JY2045993468", ketat=True)[0]
+    assert not matcher.resi_cocok("JY2045993467", "JY2045993439", ketat=True)[0]
+    assert not matcher.resi_cocok("JY2O45993467", "JY2045993467", ketat=True)[0]
+    assert not matcher.resi_cocok("NO RESI SPXID06889509307A", "SPXID06889509307A", ketat=True)[0]
+
+
 def test_resi_tersimpan_muncul_di_dalam_bacaan():
     ok, skor = matcher.resi_cocok("NO RESI SPXID06889509307A TGL 12", "SPXID06889509307A")
     assert ok and skor >= 90

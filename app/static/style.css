@@ -507,8 +507,12 @@ td .nama { font-weight: 600; }
 .stepper.gagal .jalur .isi { background: var(--err); }
 .stepper.gagal .titik span.lewat { border-color: var(--err); background: var(--err); }
 .stepper.gagal .nama span.lewat { color: var(--err); }
-.stepper .nama { display: flex; justify-content: space-between; margin-top: 7px; }
-.stepper .nama span { width: 50px; color: var(--muted); font-size: 9px; text-align: center; }
+.stepper .nama { position: relative; height: 1.4em; margin-top: 7px; font-size: 9px; }
+.stepper .nama span { position: absolute; top: 0; color: var(--muted); font-size: inherit; white-space: nowrap; }
+.stepper .nama span:nth-child(1) { left: 0; text-align: left; }
+.stepper .nama span:nth-child(2) { left: 33.3333%; transform: translateX(-50%); text-align: center; }
+.stepper .nama span:nth-child(3) { left: 66.6667%; transform: translateX(-50%); text-align: center; }
+.stepper .nama span:nth-child(4) { right: 0; text-align: right; }
 .stepper .nama span.lewat { color: var(--ink); }
 
 /* ---------- kartu lampu ---------- */
@@ -744,9 +748,53 @@ td .nama { font-weight: 600; }
   line-height: 1;
 }
 .lingkaran.ok { background: var(--ok-soft); color: var(--ok); }
+.lingkaran.info { background: var(--accent-soft); color: var(--accent-ink); }
 .lingkaran.err { background: var(--err-soft); color: var(--err); }
 .kartu-hasil h2 { font-size: 21px; }
 .kartu-hasil .sub { margin: 6px auto 20px; max-width: 320px; }
+
+.syarat-ambil {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.syarat-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-kecil);
+  background: var(--panel-2);
+  color: var(--soft);
+  font-size: 13px;
+}
+.syarat-item.ok {
+  border-color: var(--ok-soft);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-weight: 600;
+}
+.syarat-ikon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--panel);
+  font-size: 12px;
+  font-weight: 700;
+}
+.ambil-meta {
+  margin-bottom: 18px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
 
 .kartu-rfid { display: flex; align-items: center; gap: 14px; padding: 16px; }
 .kartu-rfid .ikon {
@@ -880,6 +928,7 @@ tbody tr.baris-edit { background: var(--accent-soft); }
 .loker .paket-dalam { opacity: 0; transition: opacity .35s; }
 .loker .paket-dalam.ada { opacity: 1; }
 
+.loker .pin { display: none; }
 .loker .pin path { transition: fill .3s; fill: #9aa0b8; }
 .loker .pin.ok path { fill: #2e8b68; }
 .loker .pin.aktif path { fill: var(--accent); }
@@ -1097,8 +1146,7 @@ body.lightbox-aktif { overflow: hidden; }
   .kamera .cuplikan { height: 58px; }
 
   .stepper { margin-top: 10px; }
-  .stepper .nama { margin-top: 5px; }
-  .stepper .nama span { font-size: 8px; width: 44px; }
+  .stepper .nama { margin-top: 5px; font-size: 8px; }
   .kartu .banner { margin-top: 10px !important; padding: 8px 10px !important; font-size: 10.5px !important; }
 
   .bohlam { height: 54px; margin-top: 0; }
@@ -1137,7 +1185,6 @@ body.lightbox-aktif { overflow: hidden; }
 /* Kartu monitor tetap terbaca di kolom sempit. */
 .kepala-kartu { flex-wrap: wrap; }
 .kelas-baris { flex-wrap: wrap; }
-.stepper .nama span { flex: 1; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-ringkas dd { min-width: 0; }
 
 /* Layar lebar 2x2: Lampu setinggi isinya, Aktivitas

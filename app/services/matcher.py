@@ -31,8 +31,28 @@ def jarak_edit(a: str, b: str) -> int:
     return Levenshtein.distance(a, b)
 
 
-def resi_cocok(baca: str, terdaftar: str, jarak_maks: int = 2) -> tuple[bool, float]:
-    """(cocok, skor 0-100). Toleran terhadap salah baca OCR."""
+def resi_cocok(
+    baca: str,
+    terdaftar: str,
+    jarak_maks: int = 1,
+    *,
+    ketat: bool = False,
+) -> tuple[bool, float]:
+    """(cocok, skor 0-100).
+
+    - `ketat=True` (mis. hasil barcode/simulasi): wajib cocok persis setelah
+      normalisasi alfanumerik (tanpa peta kanonik O/0, I/1 dan tanpa toleransi
+      jarak edit).
+    - `ketat=False` (hasil OCR): toleran sampai `jarak_maks` karakter beda.
+    """
+    if ketat:
+        a, b = normalisasi(baca), normalisasi(terdaftar)
+        if not a or not b:
+            return False, 0.0
+        if a == b:
+            return True, 100.0
+        return False, round(float(fuzz.ratio(a, b)), 1)
+
     a, b = kanonik(baca), kanonik(terdaftar)
     if not a or not b:
         return False, 0.0
@@ -41,21 +61,22 @@ def resi_cocok(baca: str, terdaftar: str, jarak_maks: int = 2) -> tuple[bool, fl
     # Resi tersimpan muncul utuh di dalam hasil bacaan (OCR menambah teks liar).
     if len(b) >= 8 and b in a:
         return True, 95.0
-    d = jarak_edit(a, b)
-    batas = jarak_maks + max(0, (len(b) - 12) // 4)  # resi panjang lebih longgar
-    if d <= batas:
-        return True, round(100.0 * (1 - d / max(len(a), len(b))), 1)
+    batas = max(0, int(jarak_maks))
+    if batas > 0:
+        d = jarak_edit(a, b)
+        if d <= batas:
+            return True, round(100.0 * (1 - d / max(len(a), len(b))), 1)
     return False, round(float(fuzz.ratio(a, b)), 1)
 
 
-def cocok_resi(baca: str, kandidat, jarak_maks: int = 2):
+def cocok_resi(baca: str, kandidat, jarak_maks: int = 1, *, ketat: bool = False):
     """Cari satu parcel dari daftar kandidat. -> (parcel|None, skor, metode)."""
     terbaik, skor_terbaik = None, 0.0
     for parcel in kandidat:
         for nilai in (parcel.tracking_number, getattr(parcel, "tracking_norm", None)):
             if not nilai:
                 continue
-            ok, skor = resi_cocok(baca, nilai, jarak_maks)
+            ok, skor = resi_cocok(baca, nilai, jarak_maks, ketat=ketat)
             if ok and skor > skor_terbaik:
                 terbaik, skor_terbaik = parcel, skor
     return terbaik, skor_terbaik, ("resi" if terbaik else None)

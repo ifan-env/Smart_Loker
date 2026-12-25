@@ -9,7 +9,7 @@
   Board   : ESP32 Dev Module
 
   Topik (MQTT_TOPIC_PREFIX/MQTT_DEVICE_ID/...):
-    cmd     <- {"cmd":"unlock","ms":2000} | lock | light | status | cal | ping
+    cmd     <- {"cmd":"unlock","ms":2000} | lock | light | lcd | status | cal | ping
     event   -> {"type":"door","state":"closed"}
     status  -> snapshot retained
     ack     -> {"type":"ok","for":"cal","baseline":25.0} | pong | err
@@ -132,6 +132,10 @@ unsigned long lightOffAt = 0;
 
 bool lcdOn = false;
 unsigned long lcdTampilAt = 0;
+portMUX_TYPE lcdMux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool lcdPesanBaru = false;
+char lcdPesanBaris1[17] = "";
+char lcdPesanBaris2[17] = "";
 
 unsigned long lastWifiAt = 0;
 unsigned long lastMqttAt = 0;
@@ -198,18 +202,38 @@ bool lockLocked() {
   return lockSense.stable == LOCK_LOCKED_LEVEL;
 }
 
-// Ringkasan status di LCD; backlight hanya menyala saat tombol ditekan.
-void tampilLcd() {
+void tampilLcdTeks(const char *baris1, const char *baris2) {
+  char b1[17];
+  char b2[17];
+  snprintf(b1, sizeof(b1), "%.16s", baris1 ? baris1 : "");
+  snprintf(b2, sizeof(b2), "%.16s", baris2 ? baris2 : "");
   lcd.clear();
   lcd.setCursor(0, 0);
-  lcd.print(doorClosed() ? "Pintu: TUTUP" : "Pintu: BUKA");
+  lcd.print(b1);
   lcd.setCursor(0, 1);
-  if (WiFi.status() != WL_CONNECTED) lcd.print("WiFi terputus");
-  else if (!mqttSiap) lcd.print("MQTT terputus");
-  else lcd.print(lockLocked() ? "Kait : TERKUNCI" : "Kait : LEPAS");
+  lcd.print(b2);
   lcd.backlight();
   lcdOn = true;
   lcdTampilAt = millis();
+}
+
+// Ringkasan status di LCD; backlight menyala saat tombol ditekan atau status berubah.
+void tampilLcd() {
+  const char *b1;
+  const char *b2;
+  if (objectPresent) {
+    b1 = "Loker: ADA PAKET";
+    if (WiFi.status() != WL_CONNECTED) b2 = "WiFi terputus";
+    else if (!mqttSiap) b2 = "MQTT terputus";
+    else if (!doorClosed()) b2 = "Pintu: BUKA";
+    else b2 = "Ambil: RFID/OTP";
+  } else {
+    b1 = doorClosed() ? "Loker: KOSONG" : "Pintu: BUKA";
+    if (WiFi.status() != WL_CONNECTED) b2 = "WiFi terputus";
+    else if (!mqttSiap) b2 = "MQTT terputus";
+    else b2 = lockLocked() ? "Kait : TERKUNCI" : "Kait : LEPAS";
+  }
+  tampilLcdTeks(b1, b2);
 }
 
 void solenoidOpen(unsigned long ms) {
@@ -283,6 +307,7 @@ void updateObjectState(float d) {
   if (now != objectPresent) {
     objectPresent = now;
     kirimEvent("object", objectPresent ? "present" : "empty");
+    tampilLcd();
   }
 }
 
@@ -364,6 +389,14 @@ void handleCommand(JsonDocument &doc) {
   } else if (strcmp(cmd, "light") == 0) {
     const char *state = doc["state"] | "on";
     lightSet(strcmp(state, "off") != 0);
+  } else if (strcmp(cmd, "lcd") == 0) {
+    const char *l1 = doc["line1"] | "";
+    const char *l2 = doc["line2"] | "";
+    portENTER_CRITICAL(&lcdMux);
+    snprintf(lcdPesanBaris1, sizeof(lcdPesanBaris1), "%.16s", l1);
+    snprintf(lcdPesanBaris2, sizeof(lcdPesanBaris2), "%.16s", l2);
+    lcdPesanBaru = true;
+    portEXIT_CRITICAL(&lcdMux);
   } else if (strcmp(cmd, "ping") == 0) {
     kirimAck("pong");
   } else {
@@ -533,6 +566,7 @@ void jagaMqtt() {
 void handleDiscreteSensors() {
   if (reed.update()) {
     kirimEvent("door", doorClosed() ? "closed" : "open");
+    if (objectPresent) tampilLcd();
     if (!doorClosed() && !solenoidOn && (!everUnlocked || millis() - lastUnlockEnd > DOOR_GRACE_MS)) {
       JsonDocument doc;
       doc["type"] = "alert";
@@ -620,6 +654,16 @@ void loop() {
   }
   if (lightOn && (long)(millis() - lightOffAt) >= 0) {
     lightSet(false);
+  }
+  if (lcdPesanBaru) {
+    char b1[17];
+    char b2[17];
+    portENTER_CRITICAL(&lcdMux);
+    memcpy(b1, lcdPesanBaris1, sizeof(b1));
+    memcpy(b2, lcdPesanBaris2, sizeof(b2));
+    lcdPesanBaru = false;
+    portEXIT_CRITICAL(&lcdMux);
+    tampilLcdTeks(b1, b2);
   }
   if (lcdOn && millis() - lcdTampilAt >= LCD_SHOW_MS) {
     lcdOn = false;

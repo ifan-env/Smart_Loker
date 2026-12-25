@@ -168,6 +168,8 @@ class _MockLink:
         elif cmd == "LIGHT OFF":
             self.sensor["light"] = "off"
             self._antri("EVT LIGHT OFF")
+        elif cmd.startswith("LCD"):
+            pass
         elif cmd == "PING":
             self._antri("PONG")
         else:
@@ -217,12 +219,18 @@ class _MockLink:
             self._hint = None
             s["solenoid"] = "on"
             self._antri("EVT SOLENOID ON 2000", 0.1)
+            self._antri("EVT LOCK RELEASED", 0.3)
+            s["lock"] = "released"
             self._antri("EVT DOOR OPEN", 0.5)
             s["door"] = "open"
             self._antri("EVT OBJECT EMPTY", 1.2)
             s["object"] = "empty"
             self._antri("EVT SOLENOID OFF", 2.1)
             s["solenoid"] = "off"
+            self._antri("EVT DOOR CLOSED", 2.3)
+            s["door"] = "closed"
+            self._antri("EVT LOCK LOCKED", 2.5)
+            s["lock"] = "locked"
             return True
 
         if nama == "reset":

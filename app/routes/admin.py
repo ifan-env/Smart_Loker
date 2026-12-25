@@ -78,6 +78,9 @@ def monitor():
 @bp_admin.get("/simulasi")
 @admin_required
 def simulasi():
+    if str(current_app.config.get("HARDWARE_MODE") or "").lower() != "mock":
+        flash("Halaman simulasi hanya tersedia pada HARDWARE_MODE=mock.", "info")
+        return redirect(url_for("admin.monitor"))
     aktivitas = Event.query.order_by(Event.id.desc()).limit(8).all()
     return render_template(
         "admin/simulasi.html",

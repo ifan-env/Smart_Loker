@@ -127,7 +127,7 @@ class Config:
     JUMLAH_FITUR = 1812
 
     # ---------- pencocokan ----------
-    RESI_JARAK_MAKS = _angka("RESI_JARAK_MAKS", 2, int)
+    RESI_JARAK_MAKS = _angka("RESI_JARAK_MAKS", 1, int)
     NAMA_MIN_RASIO = _angka("NAMA_MIN_RASIO", 85.0)
     NAMA_AMBIGU_GAP = _angka("NAMA_AMBIGU_GAP", 5.0)
 
@@ -166,7 +166,7 @@ class Config:
     MQTT_USERNAME = _mqtt.get("username") or _teks("MQTT_USERNAME", "")
     MQTT_PASSWORD = _mqtt.get("password") or _teks("MQTT_PASSWORD", "")
     MQTT_DEVICE_ID = _teks("MQTT_DEVICE_ID", "locker01")
-    MQTT_TOPIC_PREFIX = _teks("MQTT_TOPIC_PREFIX", "E41241494/smartlocker")
+    MQTT_TOPIC_PREFIX = _teks("MQTT_TOPIC_PREFIX", "smartlocker")
     # Kosong = dibuat dari MQTT_DEVICE_ID (harus unik per backend).
     MQTT_CLIENT_ID = _teks("MQTT_CLIENT_ID", "")
     MQTT_QOS = int(_angka("MQTT_QOS", 1, int))

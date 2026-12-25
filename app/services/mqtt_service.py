@@ -60,10 +60,19 @@ def susun_perintah(perintah: str) -> dict | None:
     ``locker_service`` sengaja tetap memakai perintah teks supaya transport
     bisa ditukar tanpa mengubah state machine. ``None`` = perintah kosong.
     """
-    perintah = (perintah or "").strip().upper()
-    if not perintah:
+    mentah = (perintah or "").strip()
+    if not mentah:
         return None
 
+    bagian_mentah = mentah.split(None, 1)
+    if bagian_mentah[0].upper() == "LCD":
+        isi = bagian_mentah[1] if len(bagian_mentah) > 1 else ""
+        baris = isi.split("|", 1)
+        b1 = baris[0].strip()[:16]
+        b2 = baris[1].strip()[:16] if len(baris) > 1 else ""
+        return {"cmd": "lcd", "line1": b1, "line2": b2}
+
+    perintah = mentah.upper()
     bagian = perintah.split()
     kepala = bagian[0]
 
@@ -182,6 +191,7 @@ class _PerangkatMock:
         self._antre = deque()         # (siap_pada, topik_jenis, data)
         self._mulai = time.monotonic()
         self._hint = None
+        self.lcd = ("", "")
 
     # ---------- antrean ----------
     def _t(self):
@@ -246,6 +256,9 @@ class _PerangkatMock:
             nyala = str(cmd.get("state") or "on").lower() == "on"
             s["light"] = "on" if nyala else "off"
             self._antri("event", {"type": "light", "state": s["light"]})
+        elif nama == "lcd":
+            self.lcd = (str(cmd.get("line1") or "")[:16],
+                        str(cmd.get("line2") or "")[:16])
         elif nama == "ping":
             self._antri("ack", {"type": "pong"})
         else:
@@ -299,12 +312,18 @@ class _PerangkatMock:
             s["solenoid"] = "on"
             self._antri("event", {"type": "solenoid",
                                   "state": "on", "ms": 2000}, 0.1)
+            self._antri("event", {"type": "lock", "state": "released"}, 0.3)
+            s["lock"] = "released"
             self._antri("event", {"type": "door", "state": "open"}, 0.5)
             s["door"] = "open"
             self._antri("event", {"type": "object", "state": "empty"}, 1.2)
             s["object"] = "empty"
             self._antri("event", {"type": "solenoid", "state": "off"}, 2.1)
             s["solenoid"] = "off"
+            self._antri("event", {"type": "door", "state": "closed"}, 2.3)
+            s["door"] = "closed"
+            self._antri("event", {"type": "lock", "state": "locked"}, 2.5)
+            s["lock"] = "locked"
             return True
 
         if nama == "reset":
@@ -330,7 +349,7 @@ class MqttService:
         self.mock = bool(cfg.HARDWARE_MODE == "mock" if mock is None else mock)
         self.mode = "mock" if self.mock else "mqtt"
 
-        prefix = (cfg.MQTT_TOPIC_PREFIX or "E41241494/smartlocker").strip("/")
+        prefix = (cfg.MQTT_TOPIC_PREFIX or "smartlocker").strip("/")
         device = (cfg.MQTT_DEVICE_ID or "locker01").strip("/")
         self.topik_prefix = f"{prefix}/{device}"
         self.topik = {nama: f"{self.topik_prefix}/{nama}"

@@ -109,7 +109,7 @@ Tambahkan ke `.env` (atau ubah yang sudah ada):
 HARDWARE_MODE=mqtt
 MQTT_URL=wss://mqtt.walker880.my.id:443/mqtt
 MQTT_DEVICE_ID=locker01
-MQTT_TOPIC_PREFIX=E41241494/smartlocker
+MQTT_TOPIC_PREFIX=smartlocker
 ```
 
 `MQTT_URL` backend dan URI di `config.h` harus menunjuk **broker yang sama**.
@@ -123,7 +123,7 @@ mengirim perintah ke ESP32.
 
 ### Topik dan payload
 
-Prefix: `E41241494/smartlocker/<device_id>/` (QoS 1).
+Prefix: `smartlocker/<device_id>/` (QoS 1).
 
 | Topik | Arah | Contoh |
 |---|---|---|
@@ -345,7 +345,7 @@ Keduanya mendukung lampu dan tombol "Titip Paket" di GPIO 4.
 Repositori ini dipertahankan sebagai dokumentasi **prototipe lokal kampus**. Beberapa keterbatasan teknis yang teridentifikasi:
 
 1. **File Layanan Monolitik:** `app/services/locker_service.py` (1.212 baris) dan `app/services/mqtt_service.py` (627 baris) menggabungkan banyak tanggung jawab. **Rencana Pengembangan:** Pecah menjadi modul handler per domain (state transition, hardware command adapter, dan audit logging).
-2. **Keamanan Default untuk Demo LAN:** Akun seed awal (`admin/admin123`, `A1/budi123`, `A2/siti123` di `app/__init__.py`) dan contoh broker Mosquitto (`allow_anonymous true`) hanya cocok untuk jaringan lokal terkendali. **Rencana Pengembangan:** Wajibkan kredensial acak dari environment, aktifkan `password_file` / ACL per topik + TLS pada Mosquitto, serta ganti topik MQTT dengan namespace non-NIM.
+2. **Keamanan Default untuk Demo LAN:** Akun seed awal (`admin/admin123`, `A1/budi123`, `A2/siti123` di `app/__init__.py`) dan contoh broker Mosquitto (`allow_anonymous true`) hanya cocok untuk jaringan lokal terkendali. **Rencana Pengembangan:** Wajibkan kredensial acak dari environment serta aktifkan `password_file` / ACL per topik + TLS pada Mosquitto.
 3. **Skalabilitas SQLite, Dev Server & SSE:** Aplikasi berjalan di atas SQLite single-writer dan Flask dev server. **Rencana Pengembangan:** Migrasi ke PostgreSQL dan jalankan di belakang WSGI/ASGI produksi (Gunicorn/Waitress) dengan message queue terpisah untuk beban banyak loker.
-4. **Sensitivitas Versi Model Pickle (`scikit-learn==1.9.1`):** Model SVM (`models/model_svm_resi.pkl` — 6,09 MB) terikat pada versi `scikit-learn` saat pelatihan. **Rencana Pengembangan:** Ekspor model ke format lintas versi seperti ONNX atau dokumentasikan skrip training/evaluasi reproduksibel secara lengkap.
+4. **Sensitivitas Versi Model Pickle (`scikit-learn==1.9.1`):** Model SVM (`models/model_svm_resi.pkl` — 14,91 MB) terikat pada versi `scikit-learn` saat pelatihan. **Rencana Pengembangan:** Ekspor model ke format lintas versi seperti ONNX atau dokumentasikan skrip training/evaluasi reproduksibel secara lengkap.
 5. **File Backup & Kebersihan Aset:** Beberapa file backup (`*.bak`) masih tersimpan di riwayat repositori dan foto sampel resi di `tests/frames/ada_resi/` perlu dipastikan bebas dari data pribadi nyata sebelum repositori dibuka penuh ke publik.

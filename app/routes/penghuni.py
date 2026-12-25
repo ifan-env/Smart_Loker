@@ -1,4 +1,4 @@
-
+"""Halaman penghuni: login, daftar paket, detail, ambil dengan OTP."""
 from __future__ import annotations
 
 import json
@@ -65,51 +65,7 @@ def tambah_paket():
     if not hasil["ok"]:
         flash(hasil["error"], "error")
         return redirect(url_for("web.daftar"))
-
-    from ..models import LockerState
-    terhubung = False
-
-    klaim = Parcel.query.filter_by(
-        tracking_norm=norm, resident_id=None, status="perlu_manual"
-    ).first()
-    if klaim is not None:
-        klaim.resident_id = u.id
-        klaim.status = "tersimpan"
-        terhubung = True
-    else:
-        kandidat_dep = (
-            Deposit.query.filter_by(result="perlu_manual", parcel_id=None)
-            .order_by(Deposit.id.desc())
-            .all()
-        )
-        for dep in kandidat_dep:
-            if dep.ocr_resi and matcher.resi_cocok(dep.ocr_resi, resi)[0]:
-                paket_baru = Parcel(
-                    resident_id=u.id,
-                    tracking_number=resi.upper(),
-                    tracking_norm=norm,
-                    status="tersimpan",
-                    stored_at=dep.created_at,
-                )
-                db.session.add(paket_baru)
-                db.session.flush()
-                dep.parcel_id = paket_baru.id
-                terhubung = True
-                break
-
-    if terhubung:
-        st = db.session.get(LockerState, 1)
-        if st and st.state == "TERSIMPAN_PERLU_MANUAL":
-            st.state = "TERSIMPAN"
-        db.session.commit()
-        flash("Resi cocok dengan paket di loker! Paket siap diambil dengan RFID.", "ok")
-        return redirect(url_for("web.dashboard"))
-
-    db.session.add(Parcel(resident_id=u.id, tracking_number=resi.upper(),
-                          tracking_norm=norm,
-                          status="menunggu"))
-    db.session.commit()
-    flash("Resi didaftarkan. Paket akan dikenali otomatis saat tiba.", "ok")
+    flash(hasil["pesan"], "ok")
     return redirect(url_for("web.dashboard"))
 
 

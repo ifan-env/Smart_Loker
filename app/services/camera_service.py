@@ -62,6 +62,10 @@ class CameraService:
         # webcam USB, supaya buka-tutup tiap capture langsung memakai format
         # yang sudah terbukti jalan tanpa mencoba 3 kombinasi dari awal.
         self._format_berhasil = None
+        _warmup = getattr(cfg, "CAMERA_WARMUP_FRAMES", 15)
+        self._warmup_frames = 15 if _warmup is None else max(0, int(_warmup))
+        _warmup_s = getattr(cfg, "CAMERA_WARMUP_MAKS_S", 1.2)
+        self._warmup_maks_s = 1.2 if _warmup_s is None else max(0.0, float(_warmup_s))
 
     def sumber(self) -> str:
         """mock | url | device — dipakai UI/admin untuk menampilkan sumber kamera."""
@@ -159,7 +163,8 @@ class CameraService:
         return cap
 
     @staticmethod
-    def _siapkan(cap, mjpg: bool, lebar, tinggi, pemanasan=8, batas=None):
+    def _siapkan(cap, mjpg: bool, lebar, tinggi, pemanasan=8, batas=None,
+                 buang_valid=0, batas_hangat_s=1.2):
         """Terapkan format lalu baca frame. Kembalikan (ok, lebar, tinggi).
 
         Sebagian webcam menolak MJPG/720p dan malah berhenti mengirim frame
@@ -168,6 +173,9 @@ class CameraService:
         `batas` (monotonic) membatasi pemanasan: pada stream jaringan yang
         macet, satu read() bisa blokir lama, jadi pemanasan tidak boleh
         menghabiskan jatah waktu analisis sendirian.
+        `buang_valid` membuang sejumlah frame valid tambahan setelah format
+        tervalidasi (dibatasi `batas_hangat_s` dan menyisakan minimal 1.5 dtk
+        dari `batas`) supaya auto-exposure webcam USB sempat menyesuaikan.
         """
         import cv2
 
@@ -177,7 +185,8 @@ class CameraService:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, lebar)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, tinggi)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        # Pemanasan: beri waktu auto-exposure/white balance/fokus mengunci.
+        # Validasi format: pastikan kamera benar-benar mengirim frame.
+        lebar_ok = tinggi_ok = 0
         for _ in range(pemanasan):
             if batas is not None and time.monotonic() >= batas:
                 return False, 0, 0
@@ -186,8 +195,31 @@ class CameraService:
             except Exception:
                 ok, frame = False, None
             if ok and frame is not None and frame.size:
-                return True, frame.shape[1], frame.shape[0]
-        return False, 0, 0
+                lebar_ok, tinggi_ok = frame.shape[1], frame.shape[0]
+                break
+        if not lebar_ok:
+            return False, 0, 0
+
+        # Pemanasan auto-exposure/white-balance webcam USB setelah format valid.
+        if buang_valid > 0 and batas_hangat_s > 0:
+            batas_hangat = time.monotonic() + batas_hangat_s
+            if batas is not None:
+                batas_hangat = min(batas_hangat, batas - 1.5)
+            dibuang = 0
+            gagal_berturut = 0
+            while dibuang < buang_valid and time.monotonic() < batas_hangat:
+                try:
+                    ok, frame = cap.read()
+                except Exception:
+                    ok, frame = False, None
+                if ok and frame is not None and frame.size:
+                    dibuang += 1
+                    gagal_berturut = 0
+                else:
+                    gagal_berturut += 1
+                    if gagal_berturut >= 3:
+                        break
+        return True, lebar_ok, tinggi_ok
 
     def _buka_url(self, batas=None):
         """Buka kamera HP lewat URL stream (IP Webcam / DroidCam WiFi)."""
@@ -249,9 +281,10 @@ class CameraService:
                 cap.release()
                 cap = None
                 continue
-            ok, lebar, tinggi = self._siapkan(cap, mjpg, lebar_minta,
-                                              tinggi_minta, pemanasan=pemanasan,
-                                              batas=batas)
+            ok, lebar, tinggi = self._siapkan(
+                cap, mjpg, lebar_minta, tinggi_minta, pemanasan=pemanasan,
+                batas=batas, buang_valid=self._warmup_frames,
+                batas_hangat_s=self._warmup_maks_s)
             if ok:
                 self._format_berhasil = fmt
                 break

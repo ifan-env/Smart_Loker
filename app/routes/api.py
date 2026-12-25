@@ -80,6 +80,15 @@ def stream():
 
 
 # ---------------------------------------------------------------- penghuni
+@bp_api.get("/penghuni/ambil/status")
+@login_required
+def status_ambil():
+    u = pengguna()
+    raw_id = (request.args.get("parcel_id") or "").strip()
+    parcel_id = int(raw_id) if raw_id.isdigit() else None
+    return _ok(_locker().status_ambil_penghuni(u.id, parcel_id=parcel_id))
+
+
 @bp_api.get("/penghuni/paket")
 @login_required
 def paket_saya():
@@ -97,22 +106,13 @@ def paket_saya():
 def daftar_paket():
     u = pengguna()
     isi = request.get_json(silent=True) or request.form
-    resi = (isi.get("resi") or "").strip()
-    if not resi or len(resi) < 6:
-        return _gagal("Nomor resi wajib diisi, minimal 6 karakter.")
-    norm = matcher.normalisasi(resi)
-    if Parcel.query.filter(Parcel.tracking_norm == norm,
-                           Parcel.status.in_(("menunggu", "tersimpan"))).first():
-        return _gagal("Nomor resi itu sudah terdaftar di loker.")
-    p = Parcel(
-        resident_id=u.id,
-        tracking_number=resi.upper(),
-        tracking_norm=norm,
-        status="menunggu",
+    hasil = _locker().daftar_resi(u.id, isi.get("resi") or "")
+    if not hasil["ok"]:
+        return _gagal(hasil["error"])
+    return _ok(
+        {"id": hasil["parcel_id"], "terhubung": hasil["terhubung"]},
+        pesan=hasil["pesan"],
     )
-    db.session.add(p)
-    db.session.commit()
-    return _ok({"id": p.id}, pesan="Resi didaftarkan. Paket akan dikenali saat tiba.")
 
 
 # ---------------------------------------------------------------- admin

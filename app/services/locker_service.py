@@ -29,6 +29,17 @@ from . import matcher, otp, resi_service, svm_service
 log = logging.getLogger(__name__)
 
 
+def _sumber_resi_deposit(dep: Deposit | None) -> str | None:
+    """Ambil sumber pembacaan resi ('barcode'|'ocr'|'simulasi') dari raw_ocr."""
+    if dep is None or not dep.raw_ocr:
+        return None
+    try:
+        data = json.loads(dep.raw_ocr)
+    except (TypeError, ValueError):
+        return None
+    return data.get("sumber") if isinstance(data, dict) else None
+
+
 def _hitung_keyakinan_svm(kelas: str | None, skor_json: str | None) -> float | None:
     """Konversi skor SVM (probabilitas atau margin) menjadi persentase keyakinan 0..100."""
     if not kelas or not skor_json:
@@ -95,6 +106,8 @@ class LockerService:
         self.deposit_id = None
         self.baseline_cm = None
         self._ambil_parcel_id = None
+        self._ambil_resident_id: int | None = None
+        self._terakhir_diambil: dict | None = None
         # True kalau paket yang sekarang terdeteksi masih boleh dianalisis.
         # Set False saat analisis dimulai; baru True lagi kalau paket benar-
         # benar diangkat lalu ada paket baru (bukan flap sensor sesaat).
@@ -221,9 +234,14 @@ class LockerService:
             self._catat("DOOR", "info", p)
             if p["state"] == "closed":
                 self._pintu_terbuka_sejak = 0.0
-                if (self.state == PERLU_MANUAL
+                self._mungkin_selesaikan_pengambilan()
+                if (self.state in (PERLU_MANUAL, TUNGGU_ADMIN)
                         and self.serial.snapshot().get("object") == "present"
                         and Parcel.query.filter_by(status="tersimpan").first() is None):
+                    if self.state == TUNGGU_ADMIN:
+                        self.reject_count = 0
+                    self._boleh_analisis = True
+                    self._lampu(True)
                     self._ubah_state(PAKET_MASUK, catatan="pintu ditutup, siap foto ulang")
                 self._mungkin_mulai_tenang()
                 if (self.state in (IDLE_OPEN, DIAMBIL)
@@ -241,6 +259,7 @@ class LockerService:
                 if (self.state == PERLU_MANUAL
                         and Parcel.query.filter_by(status="tersimpan").first() is None):
                     self._boleh_analisis = True
+                    self._lampu(True)
                     self._ubah_state(PAKET_MASUK, catatan="pintu dibuka, siap foto ulang")
                 self._pengambilan_sampai = 0.0
                 if self.state == PENGAMBILAN:
@@ -251,6 +270,9 @@ class LockerService:
         elif jenis == "LOCK":
             self._catat("LOCK", "info", p)
             if p["state"] == "locked":
+                if self.serial.snapshot().get("door") == "closed":
+                    self._pintu_terbuka_sejak = 0.0
+                self._mungkin_selesaikan_pengambilan()
                 self._mungkin_mulai_tenang()
         elif jenis == "BUTTON":
             self._tangani_tombol(p)
@@ -286,6 +308,7 @@ class LockerService:
         if (sensor.get("door") != "closed" or sensor.get("lock") != "locked"
                 or sensor.get("object") != "present"):
             return
+        self._lampu(True)
         self._tenang_sampai = _kini_monoton() + self.cfg.TENANG_MS / 1000.0
         self._ubah_state(MENUNGGU_TENANG, catatan="paket diam, siap dianalisis")
 
@@ -321,7 +344,12 @@ class LockerService:
             self._lampu(False)
             self._ubah_state(IDLE_OPEN, catatan="paket dikeluarkan, siap kembali")
         elif self.state == PENGAMBILAN:
-            self._selesaikan_pengambilan()
+            self._pengambilan_terbuka = True
+            if not self._mungkin_selesaikan_pengambilan():
+                self._lcd("Paket Diambil", "Tutup & Kunci")
+                self.catatan = "paket keluar, menunggu pintu ditutup & dikunci"
+                self._simpan(self.catatan)
+                self.siar_status()
 
     def _tangani_rfid(self, p):
         uid = (p.get("uid") or "").upper()
@@ -356,10 +384,9 @@ class LockerService:
         """Tombol fisik 'Titip Paket' di luar loker.
 
         Firmware hanya melapor tekanan; keputusan buka ada di sini supaya
-        tombol tidak bisa membuka loker yang sedang berisi paket resmi
-        (`tersimpan`). Flap sensor ultrasonik (`object=present`) atau state
-        `PAKET_MASUK`/`PERLU_MANUAL` yang belum punya paket `tersimpan` tidak
-        boleh menghalangi kurir membuka pintu.
+        tombol tidak bisa membuka loker yang sedang berisi paket (baik
+        tercatat di DB, sedang dalam siklus aktif / perlu manual, maupun
+        terdeteksi fisik oleh sensor ultrasonik).
         """
         if p.get("state") != "press":
             return
@@ -368,34 +395,44 @@ class LockerService:
         alasan = None
         if Parcel.query.filter_by(status="tersimpan").first() is not None:
             alasan = "masih ada paket tersimpan"
-        elif self.state in (TERSIMPAN, PENGAMBILAN, ANALISIS):
+        elif self.state not in (IDLE_OPEN, DIAMBIL):
             alasan = f"state {self.state}"
+        elif sensor.get("object") != "empty":
+            alasan = "ada benda di dalam"
         elif sensor.get("door") != "closed":
             alasan = "pintu sudah terbuka"
         elif kini - self._tombol_terakhir < self.cfg.TOMBOL_JEDA_S:
             alasan = "terlalu cepat"
         if alasan:
             self._catat("TOMBOL_DITOLAK", "info", {"alasan": alasan})
-            self._mulai_kedip(2)
+            if self.state not in (MENUNGGU_TENANG, ANALISIS):
+                self._mulai_kedip(2)
+            if (alasan in ("masih ada paket tersimpan", "ada benda di dalam")
+                    or self.state not in (IDLE_OPEN, DIAMBIL)):
+                if self.state == PERLU_MANUAL:
+                    self._lcd("Loker: ADA PAKET", "Menunggu Admin")
+                elif self.state in (MENUNGGU_TENANG, ANALISIS):
+                    self._lcd("Loker: ADA PAKET", "Sedang Analisis")
+                elif self.state == PENGAMBILAN:
+                    self._lcd("Loker: ADA PAKET", "Sedang Diambil")
+                elif self.state == TUNGGU_ADMIN:
+                    self._lcd("Loker: ADA PAKET", "Hubungi Admin")
+                else:
+                    self._lcd("Loker: ADA PAKET", "Ambil: RFID/OTP")
+            elif alasan == "pintu sudah terbuka":
+                self._lcd("Pintu: BUKA", "Masukkan Paket")
             return
         self._tombol_terakhir = kini
         self.reject_count = 0        # siklus titip baru, hitungan lama selesai
         self._boleh_analisis = True
         self._siklus_dari_kosong = True
         self._tenang_sampai = 0.0
-        # Bila paket sudah di dalam (atau sensor flap present) dan tombol ditekan
-        # saat pintu tertutup, pastikan state di PAKET_MASUK; kalau pintu
-        # dibuka kurir lalu ditutup lagi, analisis langsung jalan. Kalau kurir
-        # tidak jadi membuka pintu tapi paket sudah ada di dalam, mulai tenang.
-        if sensor.get("object") == "present":
-            self._ubah_state(PAKET_MASUK, catatan="siap dianalisis lewat tombol")
-        elif self.state not in (IDLE_OPEN, DIAMBIL):
-            self._ubah_state(IDLE_OPEN, catatan="dibuka lewat tombol titip")
         # Tahan timer tenang selama pintu baru di-unlock oleh tombol: tunggu
         # kurir membuka lalu menutup pintu dulu, supaya pintu yang belum sempat
         # ditarik kurir tidak langsung dianggap "sudah ditutup" dan memotret.
         self._pintu_terbuka_sejak = kini
         self._lampu(True)
+        self._lcd("Pintu Terbuka", "Masukkan Paket")
         self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
         self._catat("TOMBOL_TITIP", "info", {})
 
@@ -423,8 +460,10 @@ class LockerService:
         db.session.flush()
         self.deposit_id = dep.id
         self.analysis_token = token
+        self._lampu(True)
         self._analisis_sampai = _kini_monoton() + self.cfg.ANALYSIS_TIMEOUT_S
         self._ubah_state(ANALISIS, catatan=f"deposit #{dep.id}")
+        self._lcd("Loker: ADA PAKET", "Sedang Analisis")
         try:
             self._analisis_q.put_nowait((token, dep.id))
         except queue.Full:
@@ -489,7 +528,6 @@ class LockerService:
             return
         self.analysis_token = None
         self._analisis_sampai = 0.0
-        dep = db.session.get(Deposit, h["deposit_id"])
         if dep is None:
             self._ubah_state(IDLE_OPEN)
             return
@@ -552,6 +590,7 @@ class LockerService:
             dep.result = "perlu_manual"
             self._ubah_state(PERLU_MANUAL, catatan=f"deposit #{dep.id} tak dikenali")
             self._lampu(False)
+            self._lcd("Loker: ADA PAKET", "Menunggu Admin")
             self.notifier.perlu_manual(
                 dep.id, svm["kelas"],
                 f"resi={resi.get('resi')} nama={resi.get('nama')} skor={skor}",
@@ -578,6 +617,7 @@ class LockerService:
         dep.result = "diterima"
         self._ubah_state(TERSIMPAN, catatan=f"paket #{parcel.id}")
         self._lampu(False)
+        self._lcd("Loker: ADA PAKET", "Ambil: RFID/OTP")
 
         kode = self._buat_otp(parcel)
         self._catat("PAKET_TERSIMPAN", "info",
@@ -590,9 +630,11 @@ class LockerService:
         """Cari parcel/penghuni yang cocok. -> (parcel, resident, metode, skor)"""
         nomor = resi.get("resi")
         if nomor:
+            ketat = resi.get("sumber") in ("barcode", "simulasi")
+            jarak = 0 if ketat else self.cfg.RESI_JARAK_MAKS
             kandidat = Parcel.query.filter(Parcel.status.in_(("menunggu",))).all()
             parcel, skor, metode = matcher.cocok_resi(
-                nomor, kandidat, jarak_maks=self.cfg.RESI_JARAK_MAKS)
+                nomor, kandidat, jarak_maks=jarak, ketat=ketat)
             if parcel is not None:
                 return parcel, parcel.resident, metode, skor
 
@@ -618,11 +660,13 @@ class LockerService:
             self._ke_admin("Batas penolakan tercapai", {
                 "deposit_id": dep.id, "alasan": alasan})
             self._ubah_state(TUNGGU_ADMIN, catatan=f"tolak {self.reject_count}x")
+            self._lcd("Paket Ditolak", "Hubungi Admin")
             self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
             return
 
         self.serial.send(f"UNLOCK {int(self.cfg.UNLOCK_MS)}")
         self._mulai_kedip(4)
+        self._lcd("Paket Ditolak", "Cek Posisi Resi")
         # Solenoid dibuka supaya kurir bisa membetulkan posisi resi lalu
         # menutup pintu lagi untuk difoto ulang (sampai BATAS_TOLAK).
         # _pintu_terbuka_sejak diset agar _tick() tidak langsung memotret
@@ -641,11 +685,18 @@ class LockerService:
         Firmware mematikan lampu setelah 2 menit; server menghitung sisa yang
         sama supaya dashboard bisa menampilkan hitung mundur yang jujur.
         """
+        self._kedip = {"sisa": 0, "berikut": 0.0}
         self.serial.send("LIGHT ON" if nyala else "LIGHT OFF")
         if nyala:
             self._lampu_sampai = time.monotonic() + self.cfg.LAMPU_MAKS_DETIK
         else:
             self._lampu_sampai = 0.0
+
+    def _lcd(self, baris1: str, baris2: str = ""):
+        """Tampilkan status ringkas di LCD 16x2 ESP32."""
+        b1 = (baris1 or "").replace("|", " ").strip()[:16]
+        b2 = (baris2 or "").replace("|", " ").strip()[:16]
+        self.serial.send(f"LCD {b1}|{b2}")
 
     def sisa_lampu(self) -> int:
         if not self._lampu_sampai:
@@ -667,11 +718,32 @@ class LockerService:
     # =================================================================
     # pengambilan
     # =================================================================
+    def _syarat_pengambilan_selesai(self, sensor: dict | None = None) -> bool:
+        """True bila paket kosong DAN pintu tertutup serta terkunci."""
+        s = self.serial.snapshot() if sensor is None else sensor
+        return (
+            s.get("object") == "empty"
+            and s.get("door") == "closed"
+            and s.get("lock") == "locked"
+        )
+
+    def _mungkin_selesaikan_pengambilan(self) -> bool:
+        """Selesaikan pengambilan hanya bila syarat fisik terpenuhi."""
+        if (self.state != PENGAMBILAN
+                or not self._pengambilan_terbuka
+                or not self._syarat_pengambilan_selesai()):
+            return False
+        self._selesaikan_pengambilan()
+        return True
+
     def _buka_untuk_pengambilan(self, resident, parcel, metode="rfid"):
         self._lampu(True)
+        self._lcd("Silakan Ambil", "Paket Anda")
         ms = int(self.cfg.UNLOCK_MS)
         self.serial.send(f"UNLOCK {ms}")
         self._ambil_parcel_id = parcel.id
+        self._ambil_resident_id = resident.id if resident else parcel.resident_id
+        self._terakhir_diambil = None
         self._pengambilan_terbuka = False
         # Pintu terbuka sendiri (kait mendorong). Beri tenggang 10 dtk kalau
         # pintu tertahan; setelah itu pengambilan dibatalkan agar tidak macet.
@@ -696,15 +768,120 @@ class LockerService:
             parcel = (Parcel.query.filter_by(status="tersimpan")
                       .order_by(Parcel.stored_at.desc()).first())
         self._ambil_parcel_id = None
+        self._ambil_resident_id = None
         if parcel:
             parcel.status = "diambil"
             parcel.picked_at = sekarang()
+            self._terakhir_diambil = {
+                "parcel_id": parcel.id,
+                "resident_id": parcel.resident_id,
+                "resi": parcel.tracking_number,
+                "picked_at": parcel.picked_at,
+            }
             self._catat("DIAMBIL", "info", {"parcel_id": parcel.id})
         self._pengambilan_sampai = 0.0
         self._pengambilan_terbuka = False
         self._siklus_dari_kosong = False   # siklus baru menunggu pintu dibuka
         self._lampu(False)
+        self._lcd("Loker: KOSONG", "Tekan utk Titip")
         self._ubah_state(DIAMBIL, catatan="paket diambil")
+
+    def status_ambil_penghuni(self, resident_id: int,
+                              parcel_id: int | None = None) -> dict:
+        """Ringkasan status pengambilan untuk halaman /ambil penghuni."""
+        from .. import ke_waktu_lokal
+
+        with self._kunci:
+            with self.app.app_context():
+                sensor = self.serial.snapshot()
+                paket_kosong = sensor.get("object") == "empty"
+                pintu_tertutup = sensor.get("door") == "closed"
+                pintu_terkunci = pintu_tertutup and sensor.get("lock") == "locked"
+                syarat = {
+                    "paket_kosong": paket_kosong,
+                    "pintu_tertutup": pintu_tertutup,
+                    "pintu_terkunci": pintu_terkunci,
+                }
+
+                parcel_tersimpan = (
+                    Parcel.query.filter_by(resident_id=resident_id, status="tersimpan")
+                    .order_by(Parcel.stored_at.desc())
+                    .first()
+                )
+                sedang_diambil = (
+                    self.state == PENGAMBILAN
+                    and (
+                        self._ambil_resident_id == resident_id
+                        or (self._ambil_resident_id is None
+                            and parcel_tersimpan is not None)
+                    )
+                )
+
+                zona = self.app.config.get("ZONA_WAKTU")
+
+                def _info_parcel(p: Parcel | None) -> dict | None:
+                    if p is None:
+                        return None
+                    picked_lokal = (ke_waktu_lokal(p.picked_at, zona)
+                                    if p.picked_at else None)
+                    return {
+                        "id": p.id,
+                        "resi": p.tracking_number,
+                        "status": p.status,
+                        "picked_at": p.picked_at.isoformat() if p.picked_at else None,
+                        "picked_at_teks": (
+                            picked_lokal.strftime("%d-%m-%Y %H:%M")
+                            if picked_lokal else None
+                        ),
+                    }
+
+                if sedang_diambil:
+                    p = (db.session.get(Parcel, self._ambil_parcel_id)
+                         if self._ambil_parcel_id else None)
+                    if p is None or p.resident_id != resident_id:
+                        p = parcel_tersimpan
+                    return {
+                        "tahap": "pengambilan",
+                        "ada_paket": True,
+                        "parcel": _info_parcel(p),
+                        "syarat": syarat,
+                    }
+
+                parcel_selesai = None
+                if parcel_id is not None:
+                    kandidat = db.session.get(Parcel, parcel_id)
+                    if (kandidat is not None
+                            and kandidat.resident_id == resident_id
+                            and kandidat.status == "diambil"):
+                        parcel_selesai = kandidat
+                elif (parcel_tersimpan is None
+                      and self.state == DIAMBIL
+                      and self._terakhir_diambil
+                      and self._terakhir_diambil.get("resident_id") == resident_id):
+                    kandidat = db.session.get(Parcel, self._terakhir_diambil["parcel_id"])
+                    if (kandidat is not None
+                            and kandidat.resident_id == resident_id
+                            and kandidat.status == "diambil"):
+                        parcel_selesai = kandidat
+
+                if parcel_selesai is not None:
+                    return {
+                        "tahap": "diambil",
+                        "ada_paket": False,
+                        "parcel": _info_parcel(parcel_selesai),
+                        "syarat": {
+                            "paket_kosong": True,
+                            "pintu_tertutup": True,
+                            "pintu_terkunci": True,
+                        },
+                    }
+
+                return {
+                    "tahap": "menunggu",
+                    "ada_paket": parcel_tersimpan is not None,
+                    "parcel": _info_parcel(parcel_tersimpan),
+                    "syarat": syarat,
+                }
 
     def verifikasi_otp(self, kode: str, resident_id: int | None = None):
         """Dipanggil route /ambil. -> (ok, pesan)
@@ -919,14 +1096,11 @@ class LockerService:
                 self.notifier.anomali("Paket hilang dari loker",
                                       "Ada paket tersimpan tapi sensor mendeteksi kosong.")
 
-        # Pengambilan selesai saat pintu tertutup dan sensor sudah kosong.
+        # Pengambilan selesai saat pintu tertutup, terkunci, dan sensor sudah kosong.
         # Event OBJECT bisa tak datang (mis. baseline terkalibrasi saat paket
         # masih di dalam), jangan bergantung pada event itu saja.
         sensor = self.serial.snapshot()
-        if (self.state == PENGAMBILAN and self._pengambilan_terbuka
-                and sensor.get("door") == "closed"
-                and sensor.get("object") == "empty"):
-            self._selesaikan_pengambilan()
+        if self.state == PENGAMBILAN and self._mungkin_selesaikan_pengambilan():
             return
 
         # Pengambilan tidak jadi (pintu tertahan / tidak dibuka)
@@ -936,6 +1110,7 @@ class LockerService:
             self._pengambilan_sampai = 0.0
             self._pengambilan_terbuka = False
             self._ambil_parcel_id = None
+            self._ambil_resident_id = None
             self._lampu(False)
             self._catat("PENGAMBILAN_BATAL", "info",
                         {"alasan": "pintu tidak terbuka"})
@@ -1053,6 +1228,9 @@ class LockerService:
                     kosong = self.serial.snapshot().get("object") == "empty"
                     self._boleh_analisis = kosong
                     self._siklus_dari_kosong = kosong
+                    self._ambil_parcel_id = None
+                    self._ambil_resident_id = None
+                    self._terakhir_diambil = None
                     self._pengambilan_sampai = 0.0
                     self._pengambilan_terbuka = False
                     self._lampu(False)
@@ -1061,6 +1239,9 @@ class LockerService:
                     # Loker terdeteksi kosong = tidak ada yang bisa diambil.
                     if kosong:
                         self._rapikan_paket_tersimpan("reset admin, loker kosong")
+                        self._lcd("Loker: KOSONG", "Tekan utk Titip")
+                    else:
+                        self._lcd("Loker: ADA PAKET", "Cek Loker")
                 elif aksi == "assign":
                     return self._assign(int(kw["deposit_id"]), int(kw["resident_id"]))
                 elif aksi == "simulasi":
@@ -1095,6 +1276,7 @@ class LockerService:
         dep.match_method = "manual"
         dep.result = "diterima"
         self._ubah_state(TERSIMPAN, catatan=f"assign manual parcel #{parcel.id}")
+        self._lcd("Loker: ADA PAKET", "Ambil: RFID/OTP")
         kode = self._buat_otp(parcel)
         self.notifier.paket_masuk(warga, parcel, kode)
         self._catat("ASSIGN_MANUAL", "info",
@@ -1102,6 +1284,126 @@ class LockerService:
                      "resident_id": warga.id})
         db.session.commit()
         return {"ok": True, "parcel_id": parcel.id}
+
+    def daftar_resi(self, resident_id: int, resi: str) -> dict:
+        """Daftarkan nomor resi penghuni dan auto-link jika cocok dengan paket di loker."""
+        with self._kunci:
+            with self.app.app_context():
+                resi_bersih = (resi or "").strip()
+                if len(resi_bersih) < 6:
+                    return {"ok": False, "error": "Nomor resi minimal 6 karakter."}
+                norm = matcher.normalisasi(resi_bersih)
+                if len(norm) < 6:
+                    return {
+                        "ok": False,
+                        "error": "Nomor resi minimal 6 karakter (huruf dan angka).",
+                    }
+                warga = db.session.get(Resident, resident_id)
+                if warga is None:
+                    return {"ok": False, "error": "Penghuni tidak ditemukan."}
+                if Parcel.query.filter(
+                    Parcel.tracking_norm == norm,
+                    Parcel.status.in_(("menunggu", "tersimpan")),
+                ).first() is not None:
+                    return {"ok": False, "error": "Nomor resi itu sudah terdaftar di loker."}
+
+                parcel = None
+                dep = None
+                ada_paket_belum_cocok = False
+                if Parcel.query.filter_by(status="tersimpan").first() is None:
+                    klaim = Parcel.query.filter_by(
+                        tracking_norm=norm, resident_id=None, status="perlu_manual"
+                    ).first()
+                    if klaim is not None:
+                        klaim.resident_id = warga.id
+                        klaim.status = "tersimpan"
+                        klaim.stored_at = klaim.stored_at or sekarang()
+                        parcel = klaim
+                        dep = (Deposit.query.filter_by(parcel_id=klaim.id)
+                               .order_by(Deposit.id.desc()).first())
+                        if dep is not None:
+                            dep.result = "diterima"
+                            dep.match_method = dep.match_method or "resi"
+                    elif (self.state == PERLU_MANUAL
+                          or (self.deposit_id is not None
+                              and self.serial.snapshot().get("object") == "present")):
+                        kandidat = []
+                        if self.deposit_id is not None:
+                            d_aktif = db.session.get(Deposit, self.deposit_id)
+                            if (d_aktif is not None
+                                    and d_aktif.result == "perlu_manual"
+                                    and d_aktif.parcel_id is None):
+                                kandidat.append(d_aktif)
+                        if self.state == PERLU_MANUAL:
+                            d_akhir = (Deposit.query
+                                       .filter_by(result="perlu_manual", parcel_id=None)
+                                       .order_by(Deposit.id.desc()).first())
+                            if d_akhir is not None and d_akhir not in kandidat:
+                                kandidat.append(d_akhir)
+                        ada_paket_belum_cocok = bool(kandidat)
+                        for cand in kandidat:
+                            if not cand.ocr_resi:
+                                continue
+                            ketat = _sumber_resi_deposit(cand) in ("barcode", "simulasi")
+                            jarak = 0 if ketat else self.cfg.RESI_JARAK_MAKS
+                            if matcher.resi_cocok(
+                                cand.ocr_resi, resi_bersih,
+                                jarak_maks=jarak, ketat=ketat
+                            )[0]:
+                                parcel = Parcel(
+                                    resident_id=warga.id,
+                                    tracking_number=resi_bersih.upper(),
+                                    tracking_norm=norm,
+                                    status="tersimpan",
+                                    stored_at=cand.captured_at or sekarang(),
+                                )
+                                db.session.add(parcel)
+                                db.session.flush()
+                                cand.parcel_id = parcel.id
+                                cand.result = "diterima"
+                                cand.match_method = "resi"
+                                dep = cand
+                                break
+
+                if parcel is not None:
+                    self._ubah_state(TERSIMPAN, catatan=f"auto-link resi parcel #{parcel.id}")
+                    self._lampu(False)
+                    self._lcd("Loker: ADA PAKET", "Ambil: RFID/OTP")
+                    kode = self._buat_otp(parcel)
+                    self._catat("PAKET_TERSIMPAN", "info", {
+                        "parcel_id": parcel.id,
+                        "resident_id": warga.id,
+                        "metode": "auto_link",
+                        "deposit_id": dep.id if dep else None,
+                    }, foto=dep.photo_path if dep else None)
+                    self.notifier.paket_masuk(warga, parcel, kode)
+                    db.session.commit()
+                    return {
+                        "ok": True,
+                        "terhubung": True,
+                        "parcel_id": parcel.id,
+                        "pesan": "Resi cocok dengan paket di loker! Paket siap diambil dengan RFID atau OTP.",
+                    }
+
+                parcel = Parcel(
+                    resident_id=warga.id,
+                    tracking_number=resi_bersih.upper(),
+                    tracking_norm=norm,
+                    status="menunggu",
+                )
+                db.session.add(parcel)
+                db.session.commit()
+                pesan = (
+                    "Resi didaftarkan sebagai menunggu (tidak cocok dengan paket yang sedang ada di loker)."
+                    if ada_paket_belum_cocok
+                    else "Resi didaftarkan. Paket akan dikenali otomatis saat tiba."
+                )
+                return {
+                    "ok": True,
+                    "terhubung": False,
+                    "parcel_id": parcel.id,
+                    "pesan": pesan,
+                }
 
     def _ringkasan_terkini(self) -> dict:
         """Hasil analisis, foto, dan event terakhir. Di-cache sampai ada catatan baru."""

@@ -21,4 +21,4 @@
 // ---------- Identitas perangkat ----------
 // Harus sama dengan MQTT_DEVICE_ID di .env backend.
 #define MQTT_DEVICE_ID "locker01"
-#define MQTT_TOPIC_PREFIX "E41241494/smartlocker"
+#define MQTT_TOPIC_PREFIX "smartlocker"

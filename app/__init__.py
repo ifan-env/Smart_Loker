@@ -178,6 +178,7 @@ def create_app(config_object=Config):
         return {
             "pengguna": db.session.get(R, uid) if uid else None,
             "sekarang": datetime.now(),
+            "mode_mock": str(current_app.config.get("HARDWARE_MODE") or "").lower() == "mock",
         }
 
     def _zona():

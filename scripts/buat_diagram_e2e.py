@@ -159,7 +159,7 @@ def buat_diagram(jalur: Path):
 
     b_mqtt = (70, 1185, 750, 1335)
     draw_box(d, b_mqtt, "Protokol Transport: ESP32 <-> Broker MQTT <-> Flask", [
-        "• Topik: E41241494/smartlocker/<device_id>/{cmd, event, status, ack, online}",
+        "• Topik: smartlocker/<device_id>/{cmd, event, status, ack, online}",
         "• Cadangan: USB Serial (COM) & In-Process Simulator (HARDWARE_MODE=mock)",
         "• Auto-sinkronisasi kalibrasi jarak (CAL) jika ESP32 sempat restart",
     ], fill=BLUE_BG, outline=BLUE_BD, title_color=BLUE_TX, badge="QoS 1 JSON", badge_color=BLUE_TX)
